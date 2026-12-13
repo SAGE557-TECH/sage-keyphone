@@ -203,3 +203,24 @@ apksigner verify --print-certs SAGE-keyphone-v1.0.0-release.apk
 ## 九、更新日志
 
 详见 [CHANGELOG.md](CHANGELOG.md)。开发交接见 [HANDOFF.md](HANDOFF.md)。
+
+## 十、参与贡献
+
+提问与提交 PR 的规范来自维护者的两篇说明，已整理成 **[CONTRIBUTING.md](CONTRIBUTING.md)**（补上了本项目的构建命令、按键语义与敏感文件要求）：
+
+| 场景 | 原始说明 | 落地方式 |
+| --- | --- | --- |
+| 报 Bug / 提问 | **[#1 📝 提问 Issue 必看要求](https://github.com/SAGE557-TECH/sage-keyphone/issues/1)** | 新建 Issue 时选「Bug 报告」模板，环境信息逐项填 |
+| 提新功能 | — | 选「功能建议」模板，说明场景而不只是方案 |
+| 提交代码 | **[#2 怎么正确提交 PR](https://github.com/SAGE557-TECH/sage-keyphone/issues/2)** | 新建 PR 自动带出自查清单 |
+
+三条底线，违反会直接被拒：
+
+1. **绝不提交签名证书与口令** —— `app/keystore/`、`*.jks`、`keystore.properties`。
+   私钥一旦入库，任何人都能签出与你同证书的 APK，可以伪装成你的升级包。
+2. **改了按键行为就同步改文档** —— `README.md` 的「按键语义」表与 `HANDOFF.md` §3 必须一起更新，
+   否则下一个接手的人会照旧文档改出 bug。
+3. **一个 PR 只做一件事**，提交前跑通构建，并走一遍 [HANDOFF.md §7](HANDOFF.md) 的验收清单。
+
+提问前请先看 README 第八节「已知限制」——红键开不了后台、文件管理不能写入，多半是权限没开。
+

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 先读贡献指南（提问规范 / PR 规范）
+    url: https://github.com/SAGE557-TECH/sage-keyphone/blob/master/CONTRIBUTING.md
+    about: 提问前花两分钟看完，能省掉一整轮来回沟通
+  - name: 按键没反应？先看「已知限制」
+    url: https://github.com/SAGE557-TECH/sage-keyphone#八已知限制
+    about: 红键开不了后台、文件管理不能写，多半是权限没开，这里逐条写了
+  - name: 从国内网盘下载（GitHub 可能连不上）
+    url: https://wwaxv.lanzouc.com/b01jtmoqpi
+    about: 提取码 1cfu。两个渠道的安装包内容一致
