@@ -120,7 +120,9 @@ Gradle Version Catalog 统一管理依赖。
 
 它会拦住 tag 重复、versionCode 没递增、`dist/` 同名覆盖、签名指纹与公钥证书不一致、
 debug 包版本对不上等情况；任一不过就直接退出，不会产出包。
-脚本只做构建与归档，commit / tag / push 仍由人工确认（见 [HANDOFF.md](HANDOFF.md) 第 4 节）。
+脚本只做构建与归档，commit / tag / push 仍由人工确认。
+
+完整操作手册（参数、七项校验的排错方法、常见场景、故障速查）见 **[docs/RELEASE.md](docs/RELEASE.md)**。
 
 ## 六、签名说明
 

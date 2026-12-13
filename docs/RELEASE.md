@@ -1,0 +1,275 @@
+# 发版操作手册（scripts/release.sh）
+
+面向要发布这个 App 的开发者。看完这一份，不需要再问别人怎么打包、怎么避免发错。
+
+> 相关文档：项目能力见 [README](../README.md)；接手须知与踩坑清单见 [HANDOFF](../HANDOFF.md)。
+
+---
+
+## 0. 30 秒版
+
+```bash
+# 1. 改 versionCode / versionName（见 §5 编码约定）
+# 2. 干跑，只校验，几秒出结果
+./scripts/release.sh --dry-run
+
+# 3. 正式构建
+./scripts/release.sh
+
+# 4. 按屏幕最后打印的四步提交、打标、推送、发 Release
+```
+
+---
+
+## 1. 它做什么，不做什么
+
+**做**：
+
+- 读 `app/build.gradle.kts` 里的 `versionCode` / `versionName`
+- 检查七项前置条件（见 §4），任一项不过就**直接退出，不产出任何 APK**
+- 构建 `release`（R8 混淆 + 资源压缩）和 `debug`
+- 用 `aapt` 与 `apksigner` 复查产物的版本号与签名指纹
+- 归档到 `dist/`，打印 SHA-256
+- 在屏幕上列出后续四步命令
+
+**不做**（故意留给人）：
+
+- 不 `git commit`
+- 不打 `git tag`
+- 不 `git push`
+- 不创建 GitHub Release
+
+**为什么**：构建是可重复的，发布是不可逆的。脚本能保证「包是对的」，但「该不该发、什么时候发」必须有人确认一次。
+历史上出过「只跑了构建就宣布已发布」的事——tag 没有、commit 没有、dist 里还是旧包，所以脚本会在最后再把四步打印一遍。
+
+---
+
+## 2. 参数
+
+| 参数 | 作用 | 什么时候用 |
+| --- | --- | --- |
+| 无参数 | 校验 + 构建 + 归档 + 打印后续步骤 | 正式发版 |
+| `--dry-run` | 只跑校验，不构建、不写 dist | 改完版本号先确认没冲突 |
+| `--allow-unsigned` | 没有 `keystore.properties` 时也继续，产出**未签名** APK | 只想验证能否打包，或外部贡献者本地试 |
+| `-h` / `--help` | 打印用法 | — |
+
+退出码：`0` 成功；`1` 校验或构建失败；`2` 参数错误。
+
+---
+
+## 3. 执行流程
+
+```
+1/6 读取版本号          ← 从 build.gradle.kts 解析
+2/6 检查 tag 是否已存在  ← 本地 refs/tags + 远程 ls-remote
+3/6 检查 versionCode 递增 ← git show <上一 tag>:app/build.gradle.kts 取旧值比对
+4/6 检查 dist 同名产物   ← 防止覆盖上一个正式包
+5/6 检查签名配置与工作区  ← keystore.properties 四键齐全？工作区是否脏？
+────────────────────────────  以上任一失败 → 退出，不构建
+6/6 构建                ← assembleRelease assembleDebug --offline
+────────────────────────────
+产物复查                ← aapt 版本号 + apksigner 指纹 vs 公钥证书
+────────────────────────────  任一失败 → 退出，不归档
+归档 dist               ← 复制 + sha256sum
+打印后续四步
+```
+
+`--dry-run` 走到第 5 步就停，输出「校验全部通过，未执行构建」。
+
+---
+
+## 4. 七项校验：为什么有、不过怎么办
+
+| # | 校验项 | 失败提示关键词 | 为什么会失败 / 怎么修 |
+| --- | --- | --- | --- |
+| 1 | 能读到版本号 | `读不到 versionName` | `build.gradle.kts` 里写法变了（比如加了空格、改成变量），脚本的 `sed` 没匹配上。保持 `versionCode = 100`、`versionName = "1.0.0"` 这种字面量写法 |
+| 2 | tag 不存在（本地） | `本地已有 tag vX — 同一个版本不能重复发布` | 忘了升版本号就跑了第二次。改 `versionName` 再跑；真需要重发同一个版本，先 `git tag -d vX` |
+| 3 | tag 不存在（远程） | `远程已有 tag vX — 重复发布会撞车` | 这个版本已经推上去了。**不要**试图强推覆盖 tag，直接升版本号 |
+| 4 | versionCode 递增 | `versionCode 100 不大于 v1.0.0 的 100` | 只改了 `versionName` 忘了 `versionCode`。已安装用户会收到 `INSTALL_FAILED_VERSION_DOWNGRADE`，装不上 |
+| 5 | `dist/` 无同名产物 | `dist/ 已有 vX 的产物` | 要么重复发版，要么上次的包没清理。确认先前包已发布 → 删掉再跑；否则升版本 |
+| 6 | keystore 配置齐全 | `缺少完整的 keystore.properties` | 详见 [README「签名说明」](../README.md#六签名说明)。只想验证打包：加 `--allow-unsigned` |
+| 7 | 产物版本号 + 签名指纹 | `APK 版本号…不一致` / `签名指纹与仓库公钥证书不一致` | 前者通常是 Gradle 缓存了旧配置（`--rerun-tasks` 或删 `app/build`）；后者说明用错了证书，**绝对不要发布** |
+
+第 6 步「工作区有未提交改动」只是警告（黄色 `!`），不阻断——因为发版时通常先构建、再把产物和代码一起提交。
+
+---
+
+## 5. 版本号编码约定
+
+`versionCode` 是给 Android 排序用的整数，必须**单调递增**；`versionName` 是给人看的。
+
+当前约定：`versionCode = major*100 + minor*10 + patch`
+
+| versionName | versionCode |
+| --- | --- |
+| 1.0.0 | 100 |
+| 1.0.1 | 101 |
+| 1.1.0 | 110 |
+| 1.2.0 | 120 |
+| 2.0.0 | 200 |
+
+> ⚠️ 这个编码在 patch **超过 9** 时会撞车：1.0.10 和 1.1.0 都算 110。
+> 如果预计一个 minor 版本要发 10 个以上补丁，先跟团队改成 `major*10000 + minor*100 + patch`
+> （1.0.10 → 10010），改编码前确认应用商店/分发渠道那边不会因为 versionCode 跨度大出问题。
+
+---
+
+## 6. 常见场景
+
+### 6.1 发第一个版本
+
+```bash
+# build.gradle.kts: versionCode = 100, versionName = "1.0.0"
+./scripts/release.sh
+```
+
+仓库还没有任何 tag 时，第 3 步会提示「仓库还没有任何 tag，跳过递增检查（这是首个版本）」——这是正常的。
+
+### 6.2 发补丁版本（最常见）
+
+```bash
+# 1. 改版本：versionCode 100 → 101，versionName 1.0.0 → 1.0.1
+# 2. 更新 CHANGELOG.md 与 logic/Changelog.kt
+# 3. 先干跑
+./scripts/release.sh --dry-run
+# 4. 构建
+./scripts/release.sh
+# 5. 屏幕会打印四步，照着做
+```
+
+### 6.3 只想出包，不发布
+
+不需要提交、打标。构建完直接从 `app/build/outputs/apk/release/app-release.apk` 取包自测。
+注意 `dist/` 里会留一个以当前版本命名的包——**如果这个版本最终没发布，记得删掉**，
+否则下次同版本号跑脚本会被第 5 项拦住。
+
+### 6.4 外部贡献者没有签名证书
+
+```bash
+./scripts/release.sh --allow-unsigned
+```
+
+产出 `app-release-unsigned.apk`，`apksigner` 校验会跳过，脚本给黄色警告并继续归档为
+`SAGE-keyphone-vX-unsigned` 之类。这类包**不能装到已安装正式版的机器上**（签名不同）。
+
+### 6.5 在 CI 上跑
+
+脚本会自己找工具链：优先 `../tools/jdk/jdk-17.0.2` 与 `../tools/gradle-8.7`（本机 portable），
+其次 `$JAVA_HOME` 与 `./gradlew`；`aapt`/`apksigner` 从 `$ANDROID_HOME/build-tools/*` 或
+`../tools/android-sdk/build-tools/*` 找。
+
+CI 上通常没有 `../tools`，所以要：
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+export ANDROID_HOME=/opt/android-sdk
+./scripts/release.sh
+```
+
+签名口令通过环境变量或临时写入 `keystore.properties`（**仅构建期**，任务结束删除）。
+注意脚本带 `--offline`，CI 首次需要先跑一次联网构建把依赖灌进缓存，否则会失败。
+
+---
+
+## 7. 手动四步（脚本不代做）
+
+### 7.1 提交
+
+```bash
+git add -A
+git commit -m "release: v1.0.1（一句话说明改了什么）"
+```
+
+### 7.2 打 annotated tag
+
+```bash
+git tag -a v1.0.1 -m "SAGE 按键机 v1.0.1"
+```
+
+tag 名必须与 `versionName` 一致（`v` + 版本号），Release 页面和脚本都按这个对应关系找。
+
+### 7.3 分两次推
+
+```bash
+git push origin master
+git push origin v1.0.1
+```
+
+**不要用 `git push --tags`**：它会把本地所有 tag 一起推。现在只有一个无所谓，将来本地攒了多个、
+或调试时误建了测试 tag，一次 `--tags` 就全上去了，清理起来很麻烦（远程 tag 删了，
+别人 clone 过的话本地还有）。
+
+### 7.4 建 GitHub Release 并上传 APK
+
+Web 界面最省事：仓库 → Releases → Draft a new release → 选 tag → 拖入 `dist/` 里的 APK → Publish。
+
+命令行方式（需要带 `Contents: write` 的 fine-grained PAT）：
+
+```bash
+# 创建 Release（中文正文用 python 生成 JSON，避免 shell 转义出错）
+python - << 'PY'
+import json
+body = open("release-notes.md", encoding="utf-8").read()
+json.dump({
+    "tag_name": "v1.0.1",
+    "target_commitish": "master",
+    "name": "SAGE 按键机 v1.0.1",
+    "body": body,
+    "draft": False,
+    "prerelease": False,
+}, open("/tmp/rel.json", "w", encoding="utf-8"), ensure_ascii=False)
+PY
+
+curl -X POST \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: application/vnd.github+json" \
+  -H "Content-Type: application/json" \
+  --data-binary @/tmp/rel.json \
+  https://api.github.com/repos/<owner>/<repo>/releases
+
+# 上传附件（显式写文件名，不要通配）
+curl -X POST \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @"dist/SAGE-keyphone-v1.0.1-release.apk" \
+  "https://uploads.github.com/repos/<owner>/<repo>/releases/<id>/assets?name=SAGE-keyphone-v1.0.1-release.apk"
+```
+
+体验上的两个坑：
+
+- `uploads.github.com` 会偶发断连（表现为 `HTTP 000`，10 秒就断）。
+  加 `--retry 3 --retry-delay 3 --retry-all-errors`，重试基本都能过。
+- 上传成功后 GitHub 会返回 `digest: sha256:...`，**与脚本打印的 SHA-256 对一下**。
+  一致才说明文件在传输中没损坏。
+
+Release 正文里至少要有：版本变化、两个 APK 的 SHA-256、签名证书指纹、必需的手动授权项
+（无障碍、所有文件访问）。可以直接抄上一个版本的 Release。
+
+---
+
+## 8. 设计取舍
+
+| 决定 | 原因 |
+| --- | --- |
+| 校验失败就退出，不「警告后继续」 | 发错包的代价远大于重跑一次的等待 |
+| 构建 release 和 debug 一起 | 只构建 release 会把**上一个版本的 debug 包**复制成新版本名——文件名是新的、内容是旧的，最难发现 |
+| 复查 APK 而不是只信 Gradle | Gradle 可能缓存旧配置；`aapt`/`apksigner` 读的是最终文件本身 |
+| 不自动 commit / tag / push | 发布不可逆，必须有人确认；也避免脚本在没检查过的状态下推进版本库 |
+| 显式文件名，不用通配 | `dist/_archive/` 里有历史包，且用的是已废弃的 demo 证书，通配极易抓错 |
+| `--offline` | 本机构建环境受限；CI 需先联网灌缓存，已在 §6.5 说明 |
+
+---
+
+## 9. 故障速查
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `[safe-delete][SAFE_DELETE_INVALID_PATH] embedded drive prefix is not allowed` | 某些 Windows 环境下删除临时文件时的环境提示，**无害** | 忽略；构建结果以退出码和 `✓` 为准 |
+| `xargs: environment is too large for exec` | 本机 Gradle 环境提示，**无害** | 忽略 |
+| `构建失败` + 一屏 `Unresolved reference` | 本机偶发的增量编译问题（见 HANDOFF §6） | 删 `app/build` 重跑；仍不行则把逻辑内联进已有文件 |
+| 装包报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | 设备上装的是另一种签名的包（debug ↔ release） | `adb uninstall` 再装 |
+| 装包报 `INSTALL_FAILED_VERSION_DOWNGRADE` | `versionCode` 没递增 | 提升 `versionCode`（脚本本该拦住，说明绕过脚本了） |
+
+---
+
+维护提示：改了脚本的校验规则，请同步更新本文件 §3、§4 两张表，否则文档会和实际行为对不上。
