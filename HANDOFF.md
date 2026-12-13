@@ -20,6 +20,8 @@ export JAVA_HOME=/c/.../tools/jdk/jdk-17.0.2
 ../tools/gradle-8.7/gradle-8.7/bin/gradle assembleRelease --offline -q
 ```
 
+日常调试用上面这条；**正式发版请用 `./scripts/release.sh`**（见 §4），它会先做一遍校验再构建。
+
 - `--offline` 必须带：这台机器网络受限，依赖已在 Gradle 缓存里。
 - 输出里出现 `xargs: environment is too large for exec` 是**无害噪音**，不是构建失败。
 - 判断成功看 exit code，不要看有没有 warning。
@@ -74,29 +76,61 @@ export JAVA_HOME=/c/.../tools/jdk/jdk-17.0.2
 10. **别在按键路径上查数据库**。历史上每按一个数字查一次 Room + ContactsContract，11 位号码 = 22 次查询，会卡。
     现在是纯内存匹配 `UiState.contacts`，首次进入后台读一次系统联系人。
 
-## 4. 构建与发版（四步都要做完）
+## 4. 构建与发版
+
+**别手敲命令，用 `scripts/release.sh`。** 它把「校验 → 构建 → 复查 → 归档」串起来，
+任何一项不过就直接退出、不产出包：
 
 ```bash
-# 1. 构建 release
-export JAVA_HOME=<tools>/jdk/jdk-17.0.2
-<tools>/gradle-8.7/bin/gradle assembleRelease --offline -q
-
-# 2. 归档到 dist（dist/ 在 .gitignore 里，不进仓库）
-cp app/build/outputs/apk/release/app-release.apk ../dist/SAGE-keyphone-v1.0.0-release.apk
-cp app/build/outputs/apk/debug/app-debug.apk     ../dist/SAGE-keyphone-v1.0.0-debug.apk
-
-# 3. 提交
-git add -A && git commit -m "release: SAGE 按键机 v1.0.0（…）"
-
-# 4. 打 tag（annotated，和既有标签一致）
-git tag -a v1.0.0 -m "SAGE 按键机 v1.0.0"
+./scripts/release.sh --dry-run    # 改完版本号先干跑：只校验，几秒出结果
+./scripts/release.sh              # 校验 + 构建 release 和 debug + 归档 dist + 打印后续步骤
+./scripts/release.sh -h           # 看全部用法
 ```
 
-**历史上出过的错**：只跑了第 1 步就宣布「已发布」，结果 tag 没有、commit 没有、dist 里还是旧包。
-四步缺一不可。
+它拦得住这些（都是真实踩过的）：
 
-发版前用 `aapt dump badging` 确认 `versionCode` / `versionName`，用 `apksigner verify --print-certs`
-确认签名指纹是官方证书——这两条比「装上去能开」更能证明包是对的。
+| 拦截项 | 不拦会怎样 |
+| --- | --- |
+| tag 已存在（本地或远程） | 同一版本重复发布，GitHub 上撞车 |
+| versionCode 没比上一个 tag 大 | 新包装不上，已安装用户收不到更新 |
+| `dist/` 已有同名产物 | 覆盖上一个正式包，事后分不清哪个是发布版 |
+| `keystore.properties` 不全 | 打出未签名包（确需如此加 `--allow-unsigned`） |
+| APK 版本号 ≠ build.gradle | 夹错包发布 |
+| APK 签名指纹 ≠ `docs/signing/` 里的公钥证书 | 用错证书签名，用户以为是官方包 |
+| debug 包版本号 ≠ 当前版本 | **文件名是新的、内容是旧的**（最容易蒙混过关的串版本） |
+
+脚本**不替你做版本控制动作**，后面四步手动，故意的：
+
+```bash
+# 1. 提交
+git add -A && git commit -m "release: v1.0.1（…）"
+
+# 2. 打 annotated tag（名字必须与 versionName 一致）
+git tag -a v1.0.1 -m "SAGE 按键机 v1.0.1"
+
+# 3. 分两次推 —— 不要用 git push --tags
+git push origin master
+git push origin v1.0.1
+
+# 4. GitHub Release：显式写文件名，不要通配
+#    POST /repos/<owner>/<repo>/releases          → tag_name=v1.0.1
+#    POST .../releases/<id>/assets?name=<文件名>   → 上传 dist 里那一个
+```
+
+为什么第 3 步不用 `--tags`：它会把本地**所有** tag 一起推。现在只有一个无所谓，
+但将来本地攒了多个、或误建了测试 tag，一次 `--tags` 就全上去了。
+第 4 步同理——显式写文件名，避免按通配匹配到 `dist/_archive/` 里的旧包
+（旧包用的是已废弃的 demo 证书）。
+
+**历史上出过的错**：只跑了构建就宣布「已发布」，结果 tag 没有、commit 没有、dist 里还是旧包。
+所以脚本末尾会再打印一遍这四步，别跳过。
+
+### 环境变量
+
+脚本会自己找工具链：优先 `../tools/jdk` 与 `../tools/gradle-8.7`（portable），
+其次 `$JAVA_HOME` 与 `./gradlew`；`aapt`/`apksigner` 从 `$ANDROID_HOME` 或 `../tools/android-sdk` 找。
+clone 到别处、系统装了标准 Android SDK 也能跑，只是首次可能联网下载 Gradle。
+
 
 ## 5. 签名与密钥（最敏感）
 

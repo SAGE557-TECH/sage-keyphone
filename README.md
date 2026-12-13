@@ -109,6 +109,19 @@ Gradle Version Catalog 统一管理依赖。
 
 产物：`app/build/outputs/apk/debug/app-debug.apk`、`app/build/outputs/apk/release/app-release.apk`。
 
+### 发版用脚本
+
+正式发版不要手敲命令，用 `scripts/release.sh`：
+
+```bash
+./scripts/release.sh --dry-run   # 先干跑：只校验，不构建
+./scripts/release.sh             # 校验 + 构建 release/debug + 归档 dist + 打印后续步骤
+```
+
+它会拦住 tag 重复、versionCode 没递增、`dist/` 同名覆盖、签名指纹与公钥证书不一致、
+debug 包版本对不上等情况；任一不过就直接退出，不会产出包。
+脚本只做构建与归档，commit / tag / push 仍由人工确认（见 [HANDOFF.md](HANDOFF.md) 第 4 节）。
+
 ## 六、签名说明
 
 **仓库不包含任何私钥。** 发布签名证书（keystore）只保存在本地，`app/keystore/` 与 `keystore.properties`
