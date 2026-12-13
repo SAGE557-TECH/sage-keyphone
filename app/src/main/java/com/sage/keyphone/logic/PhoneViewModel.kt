@@ -1,0 +1,4444 @@
+package com.sage.keyphone.logic
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Application
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.ContactsContract
+import android.service.notification.NotificationListenerService
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.sage.keyphone.data.LocalContactRepository
+import com.sage.keyphone.data.SageDatabase
+import com.sage.keyphone.service.RetroNotificationService
+import com.sage.keyphone.service.SageAccessibilityService
+import com.sage.keyphone.ui.theme.UiScale
+import com.sage.keyphone.util.BatteryStatus
+import com.sage.keyphone.util.DeviceStatus
+import com.sage.keyphone.util.PermissionManager
+import androidx.core.content.FileProvider
+import com.sage.keyphone.util.SystemIntents
+import com.sage.keyphone.util.SystemToggles
+import com.sage.keyphone.util.TTSManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Calendar
+
+/**
+ * 全部交互的入口：屏幕上的每一个键最终都调用这里的方法。
+ * 界面只负责画，不持有业务状态，因此旋转、返回栈重建都不会丢东西。
+ */
+class PhoneViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = CallHistoryRepository(application)
+    private val noteRepository = NoteRepository(application)
+    /** 本地通讯录仓库（Room）。第二批的联系人增删改查与拨号反查都走这里。 */
+    private val localContacts = LocalContactRepository(
+        SageDatabase.get(application).localContactDao()
+    )
+
+    /** 开关与偏好单独存一份：属于用户设置，跨进程重启也应该保留 */
+    private val settingsPrefs =
+        application.getSharedPreferences("retrophone_settings", Context.MODE_PRIVATE)
+
+    /** T9 多击状态机；信息与记事本共用，切界面或保存后重置 */
+    private val t9 = T9Input()
+
+    /** 拼音反查表：启动时在后台建好，未就绪时按数字只攒缓冲、不显示候选 */
+    @Volatile
+    private var dictionary: PinyinDictionary? = null
+
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+    private var hintJob: Job? = null
+    private var clearMessageJob: Job? = null
+
+    /**
+     * 游戏与播放的驱动协程。全部集中在 ViewModel 里：
+     * 界面被销毁重建时循环不受影响，离开对应界面时由 stop* 回收，不会泄漏。
+     */
+    private var snakeJob: Job? = null
+    private var tetrisJob: Job? = null
+    private var recorderJob: Job? = null
+    private var photoJob: Job? = null
+    /** 录音删除的二次确认超时 */
+    private var deleteArmJob: Job? = null
+    /** 删除本地联系人的二次确认标记：第一次只提示，第二次才真删 */
+    private var contactDeleteArmed = false
+
+    /**
+     * 音乐播放器不在这里了，交给 [MusicController]：
+     * 播放器一旦跟着 ViewModel 走，界面一销毁歌就断，后台播放无从谈起。
+     * 这里只订阅它的状态并把用户按键转发过去。
+     */
+
+    /** 通知权限只在本次运行里问一次，拒绝之后不再反复弹 */
+    private var notificationAsked = false
+
+    /** 勿扰授权页只在本次运行里领用户去一次，避免每切一次情景模式就跳一次系统设置 */
+    private var dndGuideShown = false
+
+    /** 真实录音机：录的是麦克风，必须确保离开页面时停掉，否则麦克风一直被占用 */
+    private var audioRecorder: AudioRecorder? = null
+
+    /** 录音回放的播放器，和音乐播放器分开，两个声音互不干扰 */
+    private var recordingPlayer: MediaPlayer? = null
+
+    /** 等待 CALL_PHONE 授权结果的号码；授权回来后才真正拨出 */
+    private var pendingCallNumber: String? = null
+
+    /**
+     * 应用是否在前台。整点报时只在「用户正在用这台机器」时响：
+     * 退到后台还念时间，会盖住别的应用的声音，那是骚扰不是功能。
+     */
+    private var foreground = true
+
+    /** 上一次整点报时的「小时」；0..23，-1 表示还没报过 */
+    private var lastChimeHour = -1
+
+    init {
+        // 播放器需要 Application context 才能在后台独立于界面工作
+        MusicController.attach(application)
+        // 语音引擎同样要在进程早期拿到 Application context，真正 bind 留到开关打开时
+        TTSManager.attach(application)
+        // 播放状态只有一个来源：控制器每 200ms 推一次进度，界面只做镜像
+        viewModelScope.launch {
+            MusicController.state.collect { playback ->
+                _ui.update {
+                    it.copy(
+                        musicTracks = playback.tracks,
+                        musicIndex = playback.index,
+                        musicPlaying = playback.playing,
+                        musicProgressMs = playback.positionMs,
+                        musicDurationMs = playback.durationMs
+                    )
+                }
+            }
+        }
+        // 打不开的音频（编码不支持、文件被删）由控制器上报，这里翻成一句中文提示
+        viewModelScope.launch {
+            MusicController.errors.collect { message -> showHint(message, HINT_LONG_MS) }
+        }
+        // 电量、信号、铃声状态是环境状态，开机就要有；之后每 15 秒自己重读一次
+        refreshStatusBar()
+        startStatusTicker()
+        startHourlyChime()
+        // 语音播报开关是用户偏好：开着就在启动时把引擎带上，不必等用户再进设置点一次
+        if (PermissionManager.isTtsEnabled(application)) {
+            TTSManager.setEnabled(application, true)
+        }
+        // SharedPreferences 首次读盘会碰文件，统一放 IO，读完再回填状态
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                LoadedSnapshot(
+                    sound = settingsPrefs.getBoolean(KEY_SOUND, true),
+                    vibrate = settingsPrefs.getBoolean(KEY_VIBRATE, true),
+                    directDial = settingsPrefs.getBoolean(KEY_DIRECT_DIAL, false),
+                    uiScale = UiScale.fromName(settingsPrefs.getString(KEY_UI_SCALE, null)),
+                    profile = SceneProfile.values().firstOrNull {
+                        it.name == settingsPrefs.getString(KEY_PROFILE, null)
+                    } ?: SceneProfile.STANDARD,
+                    brightness = settingsPrefs.getInt(KEY_BRIGHTNESS, BRIGHTNESS_MAX),
+                    timeoutIndex = settingsPrefs.getInt(KEY_TIMEOUT, 1),
+                    powerSaving = settingsPrefs.getBoolean(KEY_POWER_SAVE, false),
+                    ringtoneCall = settingsPrefs.getInt(KEY_RING_CALL, 0),
+                    ringtoneSms = settingsPrefs.getInt(KEY_RING_SMS, 1),
+                    sentMessageCount = settingsPrefs.getInt(KEY_SENT_COUNT, 0),
+                    ttsEnabled = settingsPrefs.getBoolean(KEY_TTS, false),
+                    menuGridView = settingsPrefs.getBoolean(KEY_MENU_GRID, false),
+                    callLogs = repository.load()
+                )
+            }
+            // 壁纸要 stat 一下文件是否还在，放到 IO 里读，别在画界面前的主线程碰磁盘
+            val wallUri = withContext(Dispatchers.IO) { loadWallpaper() }
+            _ui.update {
+                it.copy(
+                    soundEnabled = loaded.sound,
+                    vibrateEnabled = loaded.vibrate,
+                    directDial = loaded.directDial,
+                    uiScale = loaded.uiScale,
+                    profile = loaded.profile,
+                    profileIndex = loaded.profile.ordinal,
+                    brightness = loaded.brightness.coerceIn(BRIGHTNESS_MIN, BRIGHTNESS_MAX),
+                    timeoutIndex = loaded.timeoutIndex.coerceIn(0, SCREEN_TIMEOUT_LABELS.size - 1),
+                    powerSaving = loaded.powerSaving,
+                    ringtoneCall = loaded.ringtoneCall.coerceIn(0, RINGTONE_NAMES.size - 1),
+                    ringtoneSms = loaded.ringtoneSms.coerceIn(0, RINGTONE_NAMES.size - 1),
+                    sentMessageCount = loaded.sentMessageCount,
+                    ttsEnabled = loaded.ttsEnabled,
+                    menuGridView = loaded.menuGridView,
+                    callLogs = loaded.callLogs,
+                    wallpaperUri = wallUri
+                )
+            }
+        }
+
+        // 拼音反查表要扫七千多个 GB2312 汉字，只在后台建一次；
+        // 建好之前用户可能已经按了数字，这里回填一次候选，界面不会空着。
+        viewModelScope.launch(Dispatchers.Default) {
+            val built = PinyinDictionary.build()
+            dictionary = built
+            if (_ui.value.pinyinDigits.isNotEmpty()) refreshCandidates()
+        }
+
+        // 通知监听服务往单例仓库里写，界面只订阅，不持有服务实例。
+        // 服务可能在应用没打开时就收了通知，所以这里一启动就能拿到历史列表。
+        viewModelScope.launch {
+            NotificationStore.items.collect { list ->
+                _ui.update { state -> state.copy(notifications = list) }
+            }
+        }
+
+        // 服务连没连单独订阅：掉线时界面要换一句提示，不能显示成「暂无通知」
+        viewModelScope.launch {
+            NotificationStore.connected.collect { on ->
+                _ui.update { it.copy(notifConnected = on) }
+            }
+        }
+
+        // 本地通讯录：Room 变更经 Flow 推过来，界面与系统联系人合并展示
+        viewModelScope.launch {
+            localContacts.observeAll().collect { list ->
+                val state = _ui.value
+                // 从旧合并列表里剔除旧本地项，剩下的就是系统联系人
+                val system = state.contacts.filter { c ->
+                    state.localContacts.none { l -> l.number == c.number && l.name == c.name }
+                }
+                _ui.update {
+                    it.copy(
+                        localContacts = list,
+                        contacts = mergedContacts(list, system)
+                    )
+                }
+            }
+        }
+
+        // 授权过但服务没连上时（重装 APK、被系统回收、被强行停止），
+        // 系统不会再自动重连，通知就永远进不来了——用户只会看到「暂无通知」。
+        // 每次进程启动请求重绑一次，连上后 onListenerConnected 会把当前通知栏补齐。
+        rebindNotificationListener()
+    }
+
+    /**
+     * 让通知监听服务重连一次。
+     * 没授权时不做：requestRebind 对未授权的组件是空操作，但没必要每次都试。
+     */
+    private fun rebindNotificationListener() {
+        val context = getApplication<Application>()
+        if (!SystemToggles.isNotificationAccessEnabled(context)) return
+        runCatching {
+            NotificationListenerService.requestRebind(
+                ComponentName(context, RetroNotificationService::class.java)
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------- 数字键
+
+    /** 数字键分流：不同界面含义不同，星号与井号在各界面各有约定 */
+    fun onDigit(digit: Char) {
+        when (_ui.value.screen) {
+            Screen.STANDBY -> {
+                _ui.update { it.copy(screen = Screen.DIAL, dialNumber = digit.toString()) }
+                prefetchContactsIfNeeded()
+                refreshDialMatchedName(digit.toString())
+                speak(digit.toString())
+            }
+            Screen.DIAL -> {
+                appendDial(digit.toString())
+                // 拨号时每按一键念出这个数字：看不见屏幕也能确认自己按对了
+                speak(digit.toString())
+            }
+            Screen.CONTACTS -> {
+                // 选项菜单打开时，数字无意义；否则追加搜索条件
+                if (!_ui.value.contactMenuOpen && digit.isDigit()) appendContactQuery(digit)
+            }
+            Screen.MESSAGE_COMPOSER -> {
+                if (_ui.value.smsRecipientFocused && digit.isDigit()) {
+                    // 收件人栏：按纯号码输入，并实时反查姓名
+                    val next = (_ui.value.smsRecipient + digit).take(MAX_DIAL_LENGTH)
+                    _ui.update { it.copy(smsRecipient = next) }
+                    refreshDialMatchedName(next)
+                } else {
+                    typeText(digit)
+                }
+            }
+            Screen.CONTACT_EDIT -> typeContactEdit(digit)
+            Screen.APP_LIST -> if (digit.isDigit()) appendAppQuery(digit)
+            Screen.MUSIC_LIST -> if (digit.isDigit()) appendMusicQuery(digit)
+            Screen.NOTE_EDIT -> typeText(digit)
+            Screen.CALCULATOR -> when (digit) {
+                '#' -> calculatorDot()
+                '*' -> calculatorOperator()
+                else -> calculatorDigit(digit)
+            }
+            Screen.UNIT_CONVERTER -> when (digit) {
+                '#' -> converterDot()
+                '*' -> Unit
+                else -> converterDigit(digit)
+            }
+            else -> Unit
+        }
+    }
+
+    /** 长按 0：信息/记事本输入空格，拨号界面输入「+」 */
+    fun onLongZero() {
+        when (_ui.value.screen) {
+            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT -> typeText('0')
+            Screen.CALCULATOR -> calculatorDigit('0')
+            Screen.UNIT_CONVERTER -> converterDigit('0')
+            Screen.STANDBY -> _ui.update {
+                it.copy(screen = Screen.DIAL, dialNumber = "+")
+            }
+            Screen.DIAL -> appendDial("+")
+            else -> Unit
+        }
+    }
+
+    private fun appendDial(piece: String) {
+        _ui.update { state ->
+            if (state.dialNumber.length + piece.length > MAX_DIAL_LENGTH) {
+                state
+            } else {
+                state.copy(dialNumber = state.dialNumber + piece)
+            }
+        }
+        refreshDialMatchedName(_ui.value.dialNumber)
+    }
+
+    // ---------------------------------------------------------------- T9 文本输入
+
+    /**
+     * 信息与记事本共用的输入入口，按当前模式分两路：
+     * 拼音模式：2–9 攒数字拼音、1 选字、0 空格、星号切模式；
+     * 字母模式：还是原来的多击，星号在 abc / ABC / 拼音 之间循环。
+     * 写到哪个字段由当前界面决定，正文不会串到另一个界面。
+     */
+    private fun typeText(key: Char) {
+        val state = _ui.value
+        if (state.pinyinMode) {
+            when (key) {
+                '*' -> cycleInputMode()
+                '1' -> commitCandidate()
+                '0' -> commitSpace()
+                in '2'..'9' -> appendPinyinDigit(key)
+                // 井号在拼音模式下没有符号可插，保持安静，不弹任何提示
+                else -> Unit
+            }
+            return
+        }
+        if (key == '*') {
+            t9.reset()
+            cycleInputMode()
+            return
+        }
+        val typed = t9.press(key, state.draftText, state.upperCase)
+        if (typed == state.draftText) return
+        setDraft(typed)
+    }
+
+    /** 正文只写当前界面的那个字段，避免在信息里输入却落到笔记草稿 */
+    private fun setDraft(text: String) {
+        _ui.update {
+            if (it.screen == Screen.NOTE_EDIT) {
+                it.copy(noteDraft = text)
+            } else {
+                it.copy(messageText = text)
+            }
+        }
+    }
+
+    /** 模式循环：拼音 → abc → ABC → 拼音，切模式必须重置多击分组 */
+    private fun cycleInputMode() {
+        t9.reset()
+        _ui.update {
+            when {
+                it.pinyinMode -> it.copy(
+                    pinyinMode = false,
+                    upperCase = false,
+                    pinyinDigits = "",
+                    candidates = emptyList(),
+                    candidateIndex = 0,
+                    pinyinSyllables = emptyList()
+                )
+                !it.upperCase -> it.copy(upperCase = true)
+                else -> it.copy(upperCase = false, pinyinMode = true)
+            }
+        }
+    }
+
+    /** 数字进缓冲，最多六位，超过就不再接受 */
+    private fun appendPinyinDigit(digit: Char) {
+        if (_ui.value.pinyinDigits.length >= T9Pinyin.MAX_DIGITS) return
+        _ui.update { it.copy(pinyinDigits = it.pinyinDigits + digit, candidateIndex = 0) }
+        refreshCandidates()
+    }
+
+    /** 按当前数字串重算音节与候选字；词库还没建好就只保留数字 */
+    private fun refreshCandidates() {
+        val digits = _ui.value.pinyinDigits
+        val dict = dictionary
+        if (digits.isEmpty() || dict == null) {
+            _ui.update {
+                it.copy(candidates = emptyList(), candidateIndex = 0, pinyinSyllables = emptyList())
+            }
+            return
+        }
+        val syllables = dict.syllablesFor(digits)
+        val chars = dict.candidatesFor(syllables)
+        _ui.update { it.copy(candidates = chars, candidateIndex = 0, pinyinSyllables = syllables) }
+    }
+
+    /** 1 键：把光标处的候选字写进正文，然后清空缓冲准备下一个音节 */
+    private fun commitCandidate() {
+        val state = _ui.value
+        val picked = state.candidates.getOrNull(state.candidateIndex) ?: return
+        val text = state.draftText + picked
+        t9.reset()
+        _ui.update {
+            it.copy(
+                messageText = if (it.screen == Screen.NOTE_EDIT) it.messageText else text,
+                noteDraft = if (it.screen == Screen.NOTE_EDIT) text else it.noteDraft,
+                pinyinDigits = "",
+                candidates = emptyList(),
+                candidateIndex = 0,
+                pinyinSyllables = emptyList()
+            )
+        }
+    }
+
+    /** 0 键：插入空格，同时结束当前音节 */
+    private fun commitSpace() {
+        val text = _ui.value.draftText + " "
+        t9.reset()
+        _ui.update {
+            it.copy(
+                messageText = if (it.screen == Screen.NOTE_EDIT) it.messageText else text,
+                noteDraft = if (it.screen == Screen.NOTE_EDIT) text else it.noteDraft,
+                pinyinDigits = "",
+                candidates = emptyList(),
+                candidateIndex = 0,
+                pinyinSyllables = emptyList()
+            )
+        }
+    }
+
+    /** 左右键：在候选里挪一格，到头绕回 */
+    private fun moveCandidate(step: Int) {
+        _ui.update {
+            if (it.candidates.isEmpty()) it
+            else it.copy(candidateIndex = wrap(it.candidateIndex + step, it.candidates.size))
+        }
+    }
+
+    /** 上下键：优先在音节之间跳，只有一个音节时才翻页 */
+    private fun pageCandidate(step: Int) {
+        val state = _ui.value
+        if (state.candidates.isEmpty()) return
+        val dict = dictionary
+        if (dict == null || state.pinyinSyllables.size <= 1) {
+            turnCandidatePage(state, step)
+            return
+        }
+        // 94264 同时命中 xiang 与 zhang：上下键直接跳到下一组，
+        // 否则想打「张」要按几十次右键，这是同音数字串最难受的地方
+        var offset = 0
+        val starts = state.pinyinSyllables.map { syllable ->
+            val start = offset
+            offset += dict.charCount(syllable)
+            start
+        }.filter { it < state.candidates.size }
+        if (starts.size <= 1) {
+            turnCandidatePage(state, step)
+            return
+        }
+        val current = starts.indexOfLast { it <= state.candidateIndex }.coerceAtLeast(0)
+        val next = wrap(current + step, starts.size)
+        _ui.update { it.copy(candidateIndex = starts[next]) }
+    }
+
+    /** 只有一个音节时，上下键退化成普通翻页 */
+    private fun turnCandidatePage(state: UiState, step: Int) {
+        val page = wrap(state.candidatePage + step, state.candidatePageCount)
+        val index = (page * T9Pinyin.PAGE_SIZE).coerceAtMost(state.candidates.size - 1)
+        _ui.update { it.copy(candidateIndex = index) }
+    }
+
+    /**
+     * 右软键删除：先退拼音缓冲里的数字，缓冲空了才删正文。
+     * 实体机输入法都是这个顺序，否则删一位拼音要点两次。
+     */
+    private fun deleteDraftChar() {
+        t9.reset()
+        val state = _ui.value
+        if (state.pinyinMode && state.pinyinDigits.isNotEmpty()) {
+            _ui.update { it.copy(pinyinDigits = it.pinyinDigits.dropLast(1), candidateIndex = 0) }
+            refreshCandidates()
+            return
+        }
+        setDraft(state.draftText.dropLast(1))
+    }
+
+    /** 离开输入界面时清掉缓冲，否则下次进来会看到上次没选完的音节 */
+    private fun clearPinyin() {
+        _ui.update {
+            if (it.pinyinDigits.isEmpty() && it.candidates.isEmpty()) {
+                it
+            } else {
+                it.copy(
+                    pinyinDigits = "",
+                    candidates = emptyList(),
+                    candidateIndex = 0,
+                    pinyinSyllables = emptyList()
+                )
+            }
+        }
+    }
+
+    /**
+     * 模拟发送：不申请 SEND_SMS，不发真实短信，只在屏幕提示 2 秒后清空正文。
+     * 清空前比对快照，避免把用户在这 2 秒里新输入的内容一起抹掉。
+     */
+    private fun sendMessage() {
+        val snapshot = _ui.value.messageText
+        if (snapshot.isBlank()) {
+            showHint("内容为空")
+            return
+        }
+        showHint("已发送（模拟）", SENT_HINT_MS)
+        // 存储页要统计"短信条数"，这里累加一条并落盘；不触碰任何系统短信
+        val sentCount = _ui.value.sentMessageCount + 1
+        settingsPrefs.edit().putInt(KEY_SENT_COUNT, sentCount).apply()
+        _ui.update { it.copy(sentMessageCount = sentCount) }
+        clearMessageJob?.cancel()
+        clearMessageJob = viewModelScope.launch {
+            delay(SENT_HINT_MS)
+            t9.reset()
+            clearPinyin()
+            _ui.update { state ->
+                if (state.messageText == snapshot) state.copy(messageText = "") else state
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 方向键
+
+    fun onUp() = handleDirection(up = true)
+
+    fun onDown() = handleDirection(up = false)
+
+    fun onLeft() = handleHorizontal(left = true)
+
+    fun onRight() = handleHorizontal(left = false)
+
+    /** 上下键：列表类界面移动光标，日历改年份，换算改类别 */
+    private fun handleDirection(up: Boolean) {
+        val step = if (up) -1 else 1
+        when (_ui.value.screen) {
+            // 待机桌面：上键控制中心、下键下拉系统通知栏（v1.2.0 起不再有 App 内通知中心）
+            Screen.STANDBY -> if (up) openControlCenter() else pullNotificationShade()
+            Screen.CONTROL_CENTER -> moveControl(step)
+            Screen.MENU -> moveMenu(step)
+            Screen.TOOLS -> moveTool(step)
+            Screen.CONTACTS -> if (!moveContactMenu(step)) moveContact(step)
+            Screen.CONTACT_EDIT -> shiftContactEditField()
+            Screen.APP_LIST -> moveApp(step)
+            Screen.CALL_LOG -> moveCallLog(step)
+            Screen.SETTINGS -> moveSetting(step)
+            Screen.SETTINGS_SOUND -> moveSound(step)
+            Screen.SETTINGS_PROFILE -> moveProfile(step)
+            Screen.SETTINGS_DISPLAY -> moveDisplay(step)
+            Screen.SETTINGS_NETWORK -> moveNetwork(step)
+            Screen.SETTINGS_BATTERY -> moveBattery(step)
+            Screen.SETTINGS_TTS -> moveTts(step)
+            Screen.FILE_MANAGER -> if (!moveFileMenu(step)) moveFile(step)
+            Screen.SETTINGS_ACCESSIBILITY -> moveAccessibility(step)
+            Screen.SETTINGS_CHANGELOG -> moveChangelog(step)
+            Screen.STORAGE -> moveStorage(step)
+            Screen.NOTE_LIST -> moveNote(step)
+            Screen.WORLD_CLOCK -> moveWorld(step)
+            Screen.ALARM -> moveAlarm(step)
+            Screen.CALENDAR -> shiftCalendar(yearStep = step)
+            Screen.UNIT_CONVERTER -> shiftCategory(step)
+            Screen.GAMES -> moveGame(step)
+            // 贪吃蛇：上下键即转向，左右键在下面处理
+            Screen.SNAKE -> turnSnake(if (up) Direction.UP else Direction.DOWN)
+            // 俄罗斯方块：上键硬降、下键加速一格
+            Screen.TETRIS -> _ui.update {
+                it.copy(tetris = if (up) it.tetris.hardDrop() else it.tetris.down())
+            }
+            Screen.MEDIA -> moveMedia(step)
+            Screen.MUSIC_LIST -> moveSong(step)
+            // 播放页：上下键换上一首/下一首，左右键留给进度
+            Screen.MUSIC_PLAYER -> shiftSong(step)
+            Screen.RECORDER_LIST -> moveRecording(step)
+            Screen.VIDEO_LIST -> moveVideo(step)
+            Screen.GALLERY_LIST ->
+                if (_ui.value.galleryInFolder) moveGallery(step) else moveGalleryFolder(step)
+            Screen.ABOUT ->
+                if (_ui.value.aboutLegal) _ui.update { it.copy(aboutLegal = false) }
+                else moveAbout(step)
+            // 输入界面：上下键翻候选页
+            Screen.SMS_LIST -> moveSms(step)
+            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT -> pageCandidate(step)
+            else -> Unit
+        }
+    }
+
+    /** 左右键：日历改月份，换算改单位对，闹钟改时间，其余界面无绑定 */
+    private fun handleHorizontal(left: Boolean) {
+        val step = if (left) -1 else 1
+        when (_ui.value.screen) {
+            // 待机桌面：左进日历，右直接打开「我的应用」（v1.2.0 新增）
+            Screen.STANDBY -> if (left) openCalendar(fromStandby = true) else openAppList()
+            // 文件管理：左右方向键都回上一级目录，比按右软键更符合「层层往外退」的直觉
+            Screen.FILE_MANAGER -> fileParent()
+            // 主菜单：大图标视图一屏一项，左右键也能翻；列表模式仍只让上下键移动
+            Screen.MENU -> if (_ui.value.menuGridView) moveMenu(step) else Unit
+            // 控制中心：只有本机能改的行才有左右动作，
+            // 情景模式换档、音量加减、亮度调档、音乐切歌，其余四行只能跳系统面板
+            Screen.CONTROL_CENTER -> when (_ui.value.controlIndex) {
+                ControlRow.PROFILE -> shiftProfile(step)
+                ControlRow.VOLUME -> stepVolume(step)
+                ControlRow.BRIGHTNESS -> shiftBrightness(step)
+                ControlRow.MUSIC -> shiftSong(step)
+                else -> Unit
+            }
+            Screen.CALENDAR -> shiftCalendar(monthStep = step)
+            Screen.UNIT_CONVERTER -> shiftPair(step)
+            Screen.ALARM -> if (left) shiftAlarmHour() else shiftAlarmMinute()
+            Screen.SETTINGS_SOUND ->
+                if (_ui.value.soundMenuIndex >= 2) shiftRingtone(step)
+            Screen.SETTINGS_DISPLAY -> when (_ui.value.displayIndex) {
+                0 -> shiftBrightness(step)
+                1 -> shiftTimeout(step)
+                2 -> shiftUiScale(step)
+                else -> Unit // 壁纸行只靠 OK 键选图
+            }
+            Screen.SNAKE -> turnSnake(if (left) Direction.LEFT else Direction.RIGHT)
+            Screen.TETRIS -> _ui.update { it.copy(tetris = it.tetris.move(step)) }
+            // 音乐播放页：左右键按 10 秒为单位调进度，切歌交给上下键
+            Screen.MUSIC_PLAYER -> seekMusic(step * 10)
+            // 视频：左右键按 10 秒为单位调整进度
+            Screen.VIDEO_PLAYER -> seekVideo(step * 10)
+            Screen.GALLERY_VIEW -> shiftGallery(step)
+            // 输入界面：左右键在候选字之间挪光标
+            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT -> moveCandidate(step)
+            else -> Unit
+        }
+    }
+
+    /**
+     * 主菜单挪光标。
+     *
+     * 大图标视图是 1×1：一屏只有一项，按任何方向都是「下一项 / 上一项」，不存在跳行列的问题；
+     * 列表模式同理逐项移动。两种视图的步长一致，按键手感不会因为切了视图而变。
+     */
+    private fun moveMenu(step: Int) {
+        _ui.update { it.copy(menuIndex = wrap(it.menuIndex + step, MENU_ITEMS.size)) }
+        // 焦点换一项就念出这一项的名字，看不见屏幕也知道停在哪
+        speak(MENU_ITEMS.getOrElse(_ui.value.menuIndex) { "" })
+    }
+
+    private fun moveTool(step: Int) {
+        _ui.update { it.copy(toolIndex = wrap(it.toolIndex + step, TOOL_ITEMS.size)) }
+    }
+
+    private fun moveContact(step: Int) {
+        _ui.update {
+            val size = it.visibleContacts.size
+            if (size == 0) it else it.copy(contactIndex = wrap(it.contactIndex + step, size))
+        }
+        // 联系人列表：焦点换人就把名字念出来，不用眼睛也能翻
+        _ui.value.visibleContacts.getOrNull(_ui.value.contactIndex)?.let { speak(it.name) }
+    }
+
+    private fun moveCallLog(step: Int) {
+        _ui.update {
+            if (it.callLogs.isEmpty()) it
+            else it.copy(callLogIndex = wrap(it.callLogIndex + step, it.callLogs.size))
+        }
+    }
+
+    private fun moveSetting(step: Int) {
+        _ui.update { it.copy(settingsIndex = wrap(it.settingsIndex + step, SETTING_CATEGORIES.size)) }
+    }
+
+    private fun moveNote(step: Int) {
+        _ui.update {
+            if (it.notes.isEmpty()) it
+            else it.copy(noteIndex = wrap(it.noteIndex + step, it.notes.size))
+        }
+    }
+
+    private fun moveWorld(step: Int) {
+        _ui.update { it.copy(worldIndex = wrap(it.worldIndex + step, WORLD_CITY_COUNT)) }
+    }
+
+    private fun moveAlarm(step: Int) {
+        _ui.update { it.copy(alarmIndex = wrap(it.alarmIndex + step, it.alarms.size)) }
+    }
+
+    private fun wrap(index: Int, size: Int): Int = if (size <= 0) 0 else ((index % size) + size) % size
+
+    // ---------------------------------------------------------------- 确认键
+
+    fun onConfirm() {
+        when (_ui.value.screen) {
+            Screen.STANDBY -> openMenu()
+            Screen.CONTROL_CENTER -> activateControlRow()
+            Screen.MENU -> enterMenuItem(_ui.value.menuIndex)
+            Screen.SMS_LIST -> openSmsDetail()
+            // 详情页只有「回复」，中键没有动作，留空不装作能做别的事
+            Screen.SMS_DETAIL -> Unit
+            Screen.MESSAGE_COMPOSER -> {
+                // 拼音还没按 1 选字就点了发送：先把候选字落进正文，别让最后一个字丢掉
+                if (_ui.value.pinyinDigits.isNotEmpty() && _ui.value.candidates.isNotEmpty()) {
+                    commitCandidate()
+                }
+                sendSmsViaSystem()
+            }
+            Screen.CONTACTS -> if (!confirmContactMenu()) openContactDetail()
+            Screen.CONTACT_DETAIL -> onDial()
+            // 编辑页中间软键写的是「切换」，按下就只切字段，不能偷偷保存
+            Screen.CONTACT_EDIT -> shiftContactEditField()
+            Screen.APP_LIST -> launchSelectedApp()
+            Screen.CALL_LOG -> onDial()
+            Screen.SETTINGS -> enterSettingCategory(_ui.value.settingsIndex)
+            Screen.SETTINGS_SOUND -> activateSoundRow(_ui.value.soundMenuIndex)
+            Screen.SETTINGS_PROFILE -> applyProfile(_ui.value.profileIndex)
+            Screen.SETTINGS_NETWORK -> activateNetworkRow(_ui.value.networkIndex)
+            Screen.SETTINGS_BATTERY -> togglePowerSaving()
+            // 语音播报页：第一行是总开关，第二行是只读的引擎状态
+            Screen.SETTINGS_TTS -> if (_ui.value.ttsIndex == 0) toggleTts() else Unit
+            // 无障碍页：第 2 行去系统设置开启，第 3 行当场试一次「打开最近任务」
+            Screen.SETTINGS_ACCESSIBILITY -> activateAccessibilityRow(_ui.value.accessibilityIndex)
+            // 更新日志只读，中键没有动作
+            Screen.SETTINGS_CHANGELOG -> Unit
+            Screen.FILE_MANAGER -> if (confirmFileMenu()) Unit else openSelectedFile()
+            Screen.STORAGE -> activateStorageRow(_ui.value.storageIndex)
+            // 显示设置第 4 行：选择壁纸
+            Screen.SETTINGS_DISPLAY ->
+                if (_ui.value.displayIndex == 3) requestWallpaperPicker() else Unit
+            Screen.TOOLS -> enterTool(_ui.value.toolIndex)
+            Screen.CALCULATOR -> calculatorEquals()
+            Screen.CALENDAR -> goToday()
+            Screen.NOTE_LIST -> openNoteDetail()
+            Screen.NOTE_EDIT -> saveNote()
+            Screen.STOPWATCH -> toggleStopwatch()
+            Screen.ALARM -> toggleAlarm()
+            Screen.GAMES -> enterGame(_ui.value.gameIndex)
+            Screen.SNAKE -> toggleSnakePause()
+            // 俄罗斯方块：确认键顺时针旋转
+            Screen.TETRIS -> _ui.update { it.copy(tetris = it.tetris.rotateCw()) }
+            Screen.MEDIA -> enterMedia(_ui.value.mediaIndex)
+            Screen.MUSIC_LIST -> confirmMediaEntry { openMusicPlayer(_ui.value.songIndex) }
+            Screen.MUSIC_PLAYER -> toggleMusic()
+            Screen.RECORDER -> toggleRecording()
+            Screen.RECORDER_LIST -> playRecording()
+            Screen.VIDEO_LIST -> confirmMediaEntry { openVideoPlayer(_ui.value.videoIndex) }
+            Screen.VIDEO_PLAYER -> toggleVideo()
+            Screen.GALLERY_LIST -> if (_ui.value.galleryInFolder) {
+                openGalleryView(_ui.value.galleryIndex)
+            } else {
+                enterGalleryFolder(_ui.value.galleryFolderIndex)
+            }
+            Screen.CAMERA -> activateCamera()
+            Screen.ABOUT ->
+                if (_ui.value.aboutLegal) _ui.update { it.copy(aboutLegal = false) }
+                else activateAboutRow(_ui.value.aboutIndex)
+            // 拨号盘中间软键写着「拨号」，按下去就必须真拨，不能只留个标签
+            Screen.DIAL -> onDial()
+            // 看图页：中键和触摸图片一样，交给系统图库看大图
+            Screen.GALLERY_VIEW -> openGalleryInSystem()
+            Screen.WORLD_CLOCK, Screen.UNIT_CONVERTER -> Unit
+        }
+    }
+
+    /** 长按确认键：记事本列表删除；写短信切换收件人/正文焦点 */
+    fun onConfirmLong() {
+        when (_ui.value.screen) {
+            Screen.NOTE_LIST -> deleteCurrentNote()
+            Screen.MESSAGE_COMPOSER -> toggleSmsRecipientFocus()
+            else -> Unit
+        }
+    }
+
+    private fun enterMenuItem(index: Int) {
+        when (index) {
+            0 -> openSms()
+            1 -> openContacts()
+            2 -> openCallLog()
+            3 -> openTools()
+            4 -> openGames()
+            5 -> openMedia()
+            6 -> openSettings()
+            // 索引必须与 MENU_ITEMS 的顺序一一对应（v1.2.0 起共 9 项）：
+            // 7 是「文件管理」，8 是「我的应用」；「存储」「关于」已下沉到设置里。
+            7 -> openFileManager()
+            8 -> loadInstalledApps()
+            else -> Unit
+        }
+    }
+
+    // ---------------------------------------------------------------- 软键
+
+    fun onSoftLeft() {
+        val state = _ui.value
+        when (state.screen) {
+            // 待机左软键 = 下拉系统通知栏：与下方向键同一个动作，
+            // v1.2.0 去掉 App 内通知中心后，这一格仍然是「看通知」，只是换成系统的
+            Screen.STANDBY -> pullNotificationShade()
+            // 控制中心左软键进设置：在面板上看到「WiFi 关着」「亮度 3 档」，
+            // 想深改的时候一个键就到位；返回回到控制中心，不掉回主菜单
+            Screen.CONTROL_CENTER -> openSettings(returnTo = Screen.CONTROL_CENTER)
+            // 主菜单左软键：大图标网格 ⇄ 列表，切换结果落盘，下次进来还是这个视图
+            Screen.MENU -> toggleMenuView()
+            // 下面这些界面的左软键没有独立动作（中键就是进入/确认），按下不响应；
+            // 标签同时是空的，做到「看得见什么就能按出什么」
+            Screen.TOOLS, Screen.SETTINGS, Screen.GAMES, Screen.MEDIA -> Unit
+            // 文件管理：左软键展开选项菜单（删除 / 新建文件夹 / 复制 / 粘贴）
+            Screen.FILE_MANAGER -> toggleFileMenu()
+            Screen.STORAGE -> clearCallLogs()
+            Screen.DIAL -> _ui.update { it.copy(dialNumber = "") }
+            // 短信列表左软键写新短信；详情页左软键回复这一条（正文编辑器共用）
+            Screen.SMS_LIST -> openComposer()
+            Screen.SMS_DETAIL -> {
+                val sms = state.detailedSms
+                openComposerWithRecipient(sms?.address.orEmpty())
+            }
+            Screen.MESSAGE_COMPOSER -> Unit
+            Screen.CONTACTS -> toggleContactMenu()
+            // 详情页左软键「发短信」：带上这个联系人的号码进写短信页
+            Screen.CONTACT_DETAIL -> composeSmsToContact()
+            Screen.CONTACT_EDIT -> saveEditingContact()
+            Screen.APP_LIST -> Unit
+            Screen.CALCULATOR -> calculatorClear()
+            Screen.CALENDAR -> Unit
+            Screen.NOTE_LIST -> startNewNote()
+            Screen.NOTE_EDIT -> _ui.update { it.copy(noteDraft = "") }
+            Screen.STOPWATCH -> resetStopwatch()
+            Screen.UNIT_CONVERTER -> converterClear()
+            Screen.MUSIC_LIST, Screen.VIDEO_LIST, Screen.GALLERY_LIST ->
+                // 只有没授权时左软键才有标签「允许」：按下去先申请；被永久拒绝就带去设置页，
+                // 否则系统弹窗不会再出现，按多少次都没反应
+                when {
+                    _ui.value.mediaReady -> Unit
+                    _ui.value.mediaPermission == PermissionState.DENIED ->
+                        SystemIntents.openAppSettings(getApplication())
+                    else -> requestMediaPermission()
+                }
+            // 录音列表左软键是删除（二次确认）
+            Screen.RECORDER_LIST -> armDeleteRecording()
+            Screen.ABOUT -> Unit
+            Screen.SNAKE -> restartSnake()
+            Screen.TETRIS -> restartTetris()
+            Screen.RECORDER -> openRecorderList()
+            Screen.VIDEO_PLAYER -> openVideoExternally()
+            Screen.GALLERY_VIEW -> openGalleryInSystem()
+            Screen.CAMERA -> toggleCameraMode()
+            else -> Unit
+        }
+    }
+
+    /**
+     * 右软键（v1.1.0 起统一约定）：
+     * - 输入界面（联系人编辑、写短信、记事本、搜索框、拨号盘）→ 退格，删掉最后一个字符；
+     * - 普通界面 → 返回上一级。
+     * 退出输入状态交给红键，两个键各管一件事，不会出现「想删一个字却退出了整页」。
+     */
+    fun onSoftRight() {
+        when (_ui.value.screen) {
+            // 待机时右软键直接进通讯录，不用先点菜单
+            Screen.STANDBY -> openContacts(fromStandby = true)
+            // 选项菜单展开时，右软键先收菜单，这一次不当返回用
+            Screen.CONTACTS -> if (_ui.value.contactMenuOpen) {
+                _ui.update { it.copy(contactMenuOpen = false) }
+            } else if (_ui.value.contactQuery.isEmpty()) back() else backspaceContactQuery()
+            // 文件管理：有选项菜单时先收菜单；否则回上一级目录（到根了才退回主菜单）
+            Screen.FILE_MANAGER -> if (_ui.value.fileMenuOpen) {
+                _ui.update { it.copy(fileMenuOpen = false, fileDeleteArmed = false) }
+            } else {
+                fileParent()
+            }
+            Screen.CONTACT_EDIT -> backspaceContactEdit()
+            Screen.APP_LIST -> if (_ui.value.appQuery.isEmpty()) back() else backspaceAppQuery()
+            Screen.MUSIC_LIST -> if (_ui.value.musicQuery.isEmpty()) back() else backspaceMusicQuery()
+            Screen.DIAL -> deleteLastDigit()
+            Screen.MESSAGE_COMPOSER -> if (_ui.value.smsRecipientFocused) recipientBackspace() else deleteDraftChar()
+            Screen.NOTE_EDIT -> deleteDraftChar()
+            Screen.CALCULATOR -> calculatorBackspace()
+            Screen.UNIT_CONVERTER -> converterBackspace()
+            else -> back()
+        }
+    }
+
+    /** 右软键长按：信息界面回主菜单；记事本正文里回到笔记列表 */
+    fun onSoftRightLong() {
+        when (_ui.value.screen) {
+            Screen.SMS_LIST, Screen.MESSAGE_COMPOSER -> {
+                t9.reset()
+                clearPinyin()
+                _ui.update { it.copy(screen = Screen.MENU) }
+            }
+            Screen.NOTE_EDIT -> {
+                t9.reset()
+                clearPinyin()
+                _ui.update { it.copy(screen = Screen.NOTE_LIST, noteDraft = "", noteEditingAt = 0L) }
+            }
+            // 编辑页右软键短按是删除，长按才是放弃返回，两个动作分开
+            Screen.CONTACT_EDIT -> {
+                t9.reset()
+                clearPinyin()
+                showHint("已放弃编辑")
+                back()
+            }
+            else -> Unit
+        }
+    }
+
+    /** 红色挂断键短按：等同于返回上一层 */
+    fun onHangup() = back()
+
+    private fun deleteLastDigit() {
+        _ui.update { it.copy(dialNumber = it.dialNumber.dropLast(1)) }
+        refreshDialMatchedName(_ui.value.dialNumber)
+    }
+
+    private fun back() {
+        when (_ui.value.screen) {
+            Screen.STANDBY -> Unit
+            // 控制中心是从待机拉起来的浮层，返回就是回待机，不进主菜单
+            Screen.CONTROL_CENTER -> _ui.update { it.copy(screen = Screen.STANDBY) }
+            Screen.MENU -> _ui.update { it.copy(screen = Screen.STANDBY) }
+            Screen.DIAL -> _ui.update { it.copy(screen = Screen.STANDBY, dialNumber = "") }
+            // 短信：列表回主菜单，详情回列表并把光标停回刚才那条
+            Screen.SMS_LIST -> _ui.update { it.copy(screen = Screen.MENU) }
+            Screen.SMS_DETAIL -> _ui.update {
+                it.copy(screen = Screen.SMS_LIST, smsIndex = it.smsDetailIndex)
+            }
+            Screen.MESSAGE_COMPOSER -> {
+                t9.reset()
+                clearPinyin()
+                _ui.update { it.copy(screen = Screen.MENU) }
+            }
+            // 通讯录也有两个入口：菜单里进就回菜单，待机右软键进就回待机
+            Screen.CONTACTS -> _ui.update {
+                it.copy(
+                    screen = if (it.contactsFromStandby) Screen.STANDBY else Screen.MENU,
+                    contactsFromStandby = false
+                )
+            }
+            Screen.CONTACT_DETAIL -> _ui.update {
+                it.copy(screen = Screen.CONTACTS, contactIndex = it.detailIndex)
+            }
+            Screen.CONTACT_EDIT -> {
+                t9.reset()
+                clearPinyin()
+                _ui.update { it.copy(screen = Screen.CONTACTS, contactMenuOpen = false) }
+            }
+            Screen.APP_LIST -> _ui.update { it.copy(screen = Screen.MENU, appQuery = "") }
+            Screen.CALL_LOG -> _ui.update { it.copy(screen = Screen.MENU) }
+            Screen.SETTINGS -> _ui.update {
+                it.copy(screen = it.settingsReturn, settingsReturn = Screen.MENU)
+            }
+            Screen.SETTINGS_SOUND, Screen.SETTINGS_PROFILE, Screen.SETTINGS_DISPLAY,
+            Screen.SETTINGS_NETWORK, Screen.SETTINGS_BATTERY, Screen.SETTINGS_TTS,
+            Screen.SETTINGS_ACCESSIBILITY, Screen.SETTINGS_CHANGELOG ->
+                _ui.update { it.copy(screen = Screen.SETTINGS) }
+            // v1.2.0：存储与关于搬进设置，返回退回设置而不是主菜单
+            Screen.STORAGE -> _ui.update { it.copy(screen = Screen.SETTINGS) }
+            Screen.ABOUT -> if (_ui.value.aboutLegal) {
+                _ui.update { it.copy(aboutLegal = false) }
+            } else {
+                _ui.update { it.copy(screen = Screen.SETTINGS, factoryArmed = false) }
+            }
+            // 文件管理：有菜单先收菜单；在根目录之外就回上级目录；到了根才回主菜单
+            Screen.FILE_MANAGER -> if (_ui.value.fileMenuOpen) {
+                _ui.update { it.copy(fileMenuOpen = false, fileDeleteArmed = false) }
+            } else if (!fileParent()) {
+                _ui.update { it.copy(screen = Screen.MENU) }
+            }
+            Screen.TOOLS -> _ui.update { it.copy(screen = Screen.MENU) }
+            Screen.NOTE_EDIT -> {
+                t9.reset()
+                clearPinyin()
+                _ui.update { it.copy(screen = Screen.NOTE_LIST, noteDraft = "", noteEditingAt = 0L) }
+            }
+            Screen.CALCULATOR, Screen.NOTE_LIST,
+            Screen.STOPWATCH, Screen.WORLD_CLOCK, Screen.UNIT_CONVERTER, Screen.ALARM ->
+                _ui.update { it.copy(screen = Screen.TOOLS) }
+            // 日历有两个入口：工具菜单里进就回工具，待机左方向键进就回待机
+            Screen.CALENDAR -> _ui.update {
+                it.copy(
+                    screen = if (it.calendarFromStandby) Screen.STANDBY else Screen.TOOLS,
+                    calendarFromStandby = false
+                )
+            }
+            Screen.GAMES -> _ui.update { it.copy(screen = Screen.MENU) }
+            Screen.SNAKE, Screen.TETRIS -> {
+                stopGameLoop()
+                _ui.update { it.copy(screen = Screen.GAMES) }
+            }
+            Screen.MEDIA -> _ui.update { it.copy(screen = Screen.MENU) }
+            Screen.MUSIC_LIST -> _ui.update { it.copy(screen = Screen.MEDIA) }
+            Screen.MUSIC_PLAYER -> _ui.update {
+                // 离开播放页不停歌：后台继续放，控制中心与通知栏都能停。
+                // 光标跟到正在放的那首，回列表一眼看到放到哪了。
+                it.copy(screen = Screen.MUSIC_LIST, songIndex = it.musicIndex)
+            }
+            Screen.RECORDER -> {
+                // 正在录的时候按返回：直接丢弃这一段，不偷偷留半截文件
+                stopRecorderLoop()
+                audioRecorder?.cancel()
+                _ui.update {
+                    it.copy(
+                        screen = Screen.MEDIA,
+                        recorderRunning = false,
+                        recorderMs = 0L,
+                        waveform = emptyList()
+                    )
+                }
+            }
+            // 列表直接回多媒体：否则「录音→列表→录音」会来回弹，用户出不去
+            Screen.RECORDER_LIST -> {
+                releaseRecordingPlayer()
+                _ui.update {
+                    it.copy(screen = Screen.MEDIA, recordingPlaying = -1, recordingDeleteArmed = false)
+                }
+            }
+            Screen.VIDEO_LIST -> _ui.update { it.copy(screen = Screen.MEDIA) }
+            Screen.VIDEO_PLAYER -> {
+                // 视频画面由界面里的 VideoView 负责，这里只把状态置为暂停，
+                // 界面在离开时自己 stopPlayback
+                _ui.update { it.copy(screen = Screen.VIDEO_LIST, videoPlaying = false) }
+            }
+            Screen.GALLERY_LIST -> if (_ui.value.galleryInFolder) exitGalleryFolder()
+                else _ui.update { it.copy(screen = Screen.MEDIA) }
+            Screen.GALLERY_VIEW -> _ui.update { it.copy(screen = Screen.GALLERY_LIST) }
+            Screen.CAMERA -> _ui.update { it.copy(screen = Screen.MEDIA) }
+        }
+    }
+
+    // ---------------------------------------------------------------- 界面跳转
+
+    private fun openMenu() {
+        _ui.update { it.copy(screen = Screen.MENU, menuIndex = 0) }
+    }
+
+    // ---------------------------------------------------------------- 控制中心
+
+    /**
+     * 控制中心：九项的取值全部现读一次系统。
+     * 进来必读、改完必回读，所以面板上看到的永远是真值；
+     * 读不到的（蓝牙没权限、机器没闪光灯）由界面写「需权限」「不支持」。
+     */
+    private fun openControlCenter() {
+        _ui.update { it.copy(screen = Screen.CONTROL_CENTER, controlIndex = 0) }
+        refreshControlStates()
+    }
+
+    /** 九个开关的真实取值。系统查询都是毫秒级的读操作，同步读即可 */
+    private fun refreshControlStates() {
+        val context = getApplication<Application>()
+        val bluetooth = DeviceStatus.readBluetooth(context)
+        _ui.update {
+            it.copy(
+                silentMode = SystemToggles.isSilent(context),
+                torchAvailable = SystemToggles.hasTorch(context),
+                airplaneMode = DeviceStatus.isAirplaneOn(context),
+                wifiOn = DeviceStatus.isWifiOn(context),
+                bluetoothOn = bluetooth.first,
+                bluetoothReadable = bluetooth.second,
+                mobileDataOn = DeviceStatus.isMobileDataOn(context),
+                volumeLevel = volumeSteps(),
+                volumeMax = VOLUME_STEPS,
+                volumeMuted = DeviceStatus.isMediaMuted(context)
+            )
+        }
+    }
+
+    private fun moveControl(step: Int) {
+        _ui.update { it.copy(controlIndex = wrap(it.controlIndex + step, CONTROL_ROW_COUNT)) }
+    }
+
+    // ---------------------------------------------------------------- 系统通知栏 / 主菜单视图
+
+    /**
+     * 待机下方向键、左软键：下拉系统通知栏。
+     *
+     * v1.2.0 去掉了 App 内自建的通知中心——那份列表本来也只能看，
+     * 真正的清空、回复、点开都得回系统通知栏，多一层壳反而让老人多按一次。
+     * 普通应用没有展开通知栏的 API，只能由无障碍服务代按 GLOBAL_ACTION_NOTIFICATIONS；
+     * 没开无障碍时明确说一句去哪里开，不能按了什么都不发生。
+     */
+    private fun pullNotificationShade() {
+        if (SageAccessibilityService.pullDownNotifications()) return
+        showHint("在「设置-无障碍服务」开启后可下拉通知栏", HINT_LONG_MS)
+    }
+
+    /**
+     * 主菜单左软键：大图标网格 ⇄ 列表。
+     * 切换结果落盘，下次开机还是用户上次选的那个视图。
+     */
+    private fun toggleMenuView() {
+        val next = !_ui.value.menuGridView
+        settingsPrefs.edit().putBoolean(KEY_MENU_GRID, next).apply()
+        _ui.update { it.copy(menuGridView = next) }
+        showHint(if (next) "大图标视图" else "列表视图")
+    }
+
+    /** 待机右方向键 = 直接打开「我的应用」，不必先进主菜单再翻到最后一项 */
+    private fun openAppList() = loadInstalledApps()
+
+    /**
+     * 确认键：按行分发。
+     * 情景模式、音量、亮度、音乐按下去当场生效；
+     * 飞行模式 / Wi-Fi / 蓝牙 / 移动数据这四项只有系统能改（普通应用连写都写不了），
+     * 所以按下去打开对应的系统面板，并明确说一句「要在系统里改」，不让用户以为是按键坏了。
+     */
+    private fun activateControlRow() {
+        when (_ui.value.controlIndex) {
+            ControlRow.AIRPLANE -> openSystemToggle(
+                open = { SystemIntents.openAirplaneSettings(getApplication()) },
+                message = "飞行模式要在系统设置里改"
+            )
+            // 确认键等于「换下一个模式」，与左右键一致，不多一次确认
+            ControlRow.PROFILE -> shiftProfile(1)
+            ControlRow.VOLUME -> toggleVolumeMute()
+            ControlRow.BRIGHTNESS -> shiftBrightness(1)
+            ControlRow.MUSIC -> toggleMusicFromCenter()
+            ControlRow.WIFI -> openSystemToggle(
+                open = { SystemIntents.openWifiPanel(getApplication()) },
+                message = "WiFi 要在系统面板里开关"
+            )
+            ControlRow.BLUETOOTH -> openSystemToggle(
+                open = { SystemIntents.openBluetoothSettings(getApplication()) },
+                message = "蓝牙要在系统面板里开关"
+            )
+            ControlRow.MOBILE_DATA -> openSystemToggle(
+                open = { SystemIntents.openMobileDataPanel(getApplication()) },
+                message = "移动数据要在系统面板里开关"
+            )
+            else -> toggleTorch()
+        }
+    }
+
+    /** 跳系统面板的三个开关共用一套说辞：先提示为什么不能在这里改，再打开面板 */
+    private fun openSystemToggle(open: () -> Boolean, message: String) {
+        showHint(message, HINT_LONG_MS)
+        if (!open()) showHint("本机没有这个设置页", HINT_LONG_MS)
+    }
+
+    /** 音量行：左右键加减一格（共 10 格），改完回读，行里显示系统真值 */
+    private fun stepVolume(step: Int) {
+        val context = getApplication<Application>()
+        val current = volumeSteps()
+        val target = (current + step).coerceIn(0, VOLUME_STEPS)
+        if (target == current) return
+        // 界面是 10 格，系统可能是 15 格或 100 格：按比例换回系统刻度再写下去
+        val max = DeviceStatus.mediaVolumeMax(context)
+        DeviceStatus.setMediaVolume(context, (target * max + VOLUME_STEPS / 2) / VOLUME_STEPS)
+        _ui.update {
+            it.copy(
+                volumeLevel = target,
+                volumeMax = VOLUME_STEPS,
+                volumeMuted = DeviceStatus.isMediaMuted(context)
+            )
+        }
+    }
+
+    /** 把系统音量折算成 10 格读数；系统读不到时为 0 */
+    private fun volumeSteps(): Int {
+        val raw = DeviceStatus.mediaVolume(getApplication())
+        val max = DeviceStatus.mediaVolumeMax(getApplication()).coerceAtLeast(1)
+        return ((raw * VOLUME_STEPS + max / 2) / max).coerceIn(0, VOLUME_STEPS)
+    }
+
+    private fun toggleVolumeMute() {
+        val muted = DeviceStatus.toggleMediaMute(getApplication())
+        _ui.update {
+            it.copy(
+                volumeMuted = muted,
+                volumeLevel = volumeSteps(),
+                volumeMax = VOLUME_STEPS
+            )
+        }
+        showHint(if (muted) "媒体已静音" else "媒体已恢复")
+    }
+
+    /**
+     * 情景模式：控制中心里左右键就直接换档并应用，不再分「选中」和「确认」两步——
+     * 这里本来就是「按一下、模式就变」的地方。
+     */
+    private fun shiftProfile(step: Int) {
+        val next = wrap(_ui.value.profile.ordinal + step, SceneProfile.values().size)
+        applyProfile(next)
+    }
+
+    private fun toggleTorch() {
+        val context = getApplication<Application>()
+        val target = !_ui.value.torchOn
+        if (!SystemToggles.hasTorch(context)) {
+            _ui.update { it.copy(torchAvailable = false) }
+            showHint("该设备没有闪光灯")
+            return
+        }
+        if (SystemToggles.setTorch(context, target)) {
+            _ui.update { it.copy(torchOn = target) }
+            showHint(if (target) "手电筒已开" else "手电筒已关")
+        } else {
+            // 相机被别的应用占用时系统会拒绝开灯，如实说出来
+            showHint("手电筒被占用，稍后再试")
+        }
+    }
+
+    /**
+     * 待机右方向键：拉起系统天气。
+     * 本应用不自建天气页，全部交给系统天气应用或浏览器；
+     * 一个都拉不起来时给一句提示，而不是假装已经打开。
+     */
+    private fun openWeatherApp() {
+        if (!SystemIntents.openWeather(getApplication())) {
+            showHint("未安装天气应用或浏览器", HINT_LONG_MS)
+        }
+    }
+
+    // ---------------------------------------------------------------- 短信收件箱
+
+    /**
+     * 进短信箱。读短信要 READ_SMS，没给就先申请；
+     * 授权回来由 onSmsPermissionResult 接着读，不让用户再按一次。
+     */
+    private fun openSms() {
+        if (!SmsStore.isGranted(getApplication())) {
+            _ui.update {
+                it.copy(
+                    screen = Screen.SMS_LIST,
+                    smsPermission = PermissionState.NOT_REQUESTED,
+                    smsPermissionTick = it.smsPermissionTick + 1
+                )
+            }
+            showHint("读取短信需要授权", HINT_LONG_MS)
+            return
+        }
+        _ui.update { it.copy(screen = Screen.SMS_LIST, smsIndex = 0, smsPermission = PermissionState.GRANTED) }
+        refreshSms()
+    }
+
+    /** 收件箱查询：短信可能上千条，整段放 IO，主线程只接收结果 */
+    private fun refreshSms() {
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) { SmsStore.read(getApplication()) }
+            _ui.update {
+                it.copy(
+                    smsMessages = list,
+                    smsIndex = it.smsIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+                )
+            }
+            if (list.isEmpty()) showHint("收件箱是空的", HINT_LONG_MS)
+        }
+    }
+
+    private fun moveSms(step: Int) {
+        _ui.update {
+            if (it.smsMessages.isEmpty()) it
+            else it.copy(smsIndex = wrap(it.smsIndex + step, it.smsMessages.size))
+        }
+    }
+
+    private fun openSmsDetail() {
+        val state = _ui.value
+        val sms = state.selectedSms
+        if (sms == null) {
+            showHint("没有可看的短信")
+            return
+        }
+        _ui.update { it.copy(screen = Screen.SMS_DETAIL, smsDetailIndex = it.smsIndex) }
+        // v1.2.0：打开一条短信就把正文念出来——这是「不戴眼镜也能看短信」的用法。
+        // 只念正文，不念号码：号码逐位念反而盖住了真正要听的内容。
+        speak(sms.body)
+    }
+
+    /** 权限结果：给了就直接读箱，拒绝就停在列表页并说明原因 */
+    fun onSmsPermissionResult(granted: Boolean) {
+        _ui.update {
+            it.copy(smsPermission = if (granted) PermissionState.GRANTED else PermissionState.DENIED)
+        }
+        if (granted) {
+            refreshSms()
+        } else {
+            showHint("没给权限，看不到短信", HINT_LONG_MS)
+        }
+    }
+
+    private fun openComposer() {
+        t9.reset()
+        clearPinyin()
+        // 进信息界面一律回到拼音，这是这台机器的默认输入法；
+        // 收件人留空、焦点停在收件人栏，等用户输入号码
+        _ui.update {
+            it.copy(
+                screen = Screen.MESSAGE_COMPOSER,
+                pinyinMode = true,
+                upperCase = false,
+                smsRecipient = "",
+                smsRecipientFocused = true,
+                dialMatchedName = ""
+            )
+        }
+    }
+
+    private fun openCallLog() {
+        _ui.update { it.copy(screen = Screen.CALL_LOG, callLogIndex = 0) }
+    }
+
+    /**
+     * 进设置。两个入口：主菜单第七项、控制中心左软键。
+     * 入口记在 [Screen.settingsReturn] 里，返回时照原路回去，
+     * 不会出现「从面板进设置、返回却掉进主菜单」这种迷路。
+     */
+    private fun openSettings(returnTo: Screen = Screen.MENU) {
+        _ui.update {
+            it.copy(
+                screen = Screen.SETTINGS,
+                settingsIndex = 0,
+                settingsReturn = returnTo
+            )
+        }
+    }
+
+    private fun openStorage() {
+        _ui.update { it.copy(screen = Screen.STORAGE, storageIndex = 0) }
+        refreshStorage()
+    }
+
+    /** StatFs 与目录遍历都碰文件系统，放 IO 线程；结果回主线程 */
+    private fun refreshStorage() {
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                SystemIntents.readStorage(getApplication())
+            }
+            val prefsBytes = withContext(Dispatchers.IO) { computePrefsBytes() }
+            _ui.update { it.copy(storage = status, prefsBytes = prefsBytes) }
+        }
+    }
+
+    /** 网络状态同样是系统服务查询，放 IO 线程避免任何阻塞 */
+    private fun refreshNetwork() {
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                SystemIntents.readNetwork(getApplication())
+            }
+            _ui.update { it.copy(network = status) }
+        }
+    }
+
+    /** shared_prefs 目录的真实字节数，存储页用它展示「个人设置」占用 */
+    private fun computePrefsBytes(): Long {
+        val dir = File(getApplication<Application>().applicationInfo.dataDir, "shared_prefs")
+        return dir.listFiles()?.sumOf { it.length() } ?: 0L
+    }
+
+    private fun moveAbout(step: Int) {
+        _ui.update { it.copy(aboutIndex = wrap(it.aboutIndex + step, ABOUT_ROW_COUNT)) }
+    }
+
+    /**
+     * 关于页的动作：前五项是只读信息，确认键无操作；
+     * 法律信息切到纯文本页；恢复出厂要连按两次，第一次只上膛，防止误触清空。
+     */
+    private fun activateAboutRow(index: Int) {
+        when (index) {
+            5 -> _ui.update { it.copy(aboutLegal = true, factoryArmed = false) }
+            6 -> {
+                if (!_ui.value.factoryArmed) {
+                    _ui.update { it.copy(factoryArmed = true) }
+                    showHint("再按一次确认清除全部数据")
+                } else {
+                    factoryReset()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * 恢复出厂（模拟）：清空本应用的 SharedPreferences、通话记录、笔记与缓存目录，
+     * 再把界面状态重置为初值。不触碰系统数据，也不影响其它应用。
+     *
+     * 这里刻意用 commit：清空必须在切换到新状态之前落到磁盘，
+     * 否则用户立刻杀进程会看到「清了但没清干净」。
+     */
+    @SuppressLint("ApplySharedPref")
+    private fun factoryReset() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                // 三份 SharedPreferences 各清一次：设置项、通话记录、笔记。
+                // 用 commit 而不是 apply，确保清空在返回界面前就已经落盘。
+                settingsPrefs.edit().clear().commit()
+                // 引导标记与设置项存在同一份偏好里，clear 已经带走它；
+                // 这里再显式写回 false，避免以后偏好文件被拆开时漏掉这一项。
+                PermissionManager.setOnboardingCompleted(getApplication(), false)
+                repository.clear()
+                noteRepository.clear()
+                SystemIntents.clearCache(getApplication())
+            }
+            t9.reset()
+            // 状态整体换回初值，界面立刻看不到旧数据；屏幕停在关于页方便确认
+            _ui.value = UiState(
+                screen = Screen.ABOUT,
+                aboutLegal = false,
+                factoryArmed = false,
+                deviceInfo = SystemIntents.readDeviceInfo(getApplication())
+            )
+            // 权限引导标记已清回 false，下次启动会重新走一遍全屏引导，这里必须说清楚
+            showHint("已恢复出厂设置，下次启动重新引导权限", HINT_LONG_MS)
+        }
+    }
+
+    private fun openAbout() {
+        // Build 与 PackageManager 都是内存读取，同步取即可，不必切线程
+        val info = SystemIntents.readDeviceInfo(getApplication())
+        _ui.update {
+            it.copy(
+                screen = Screen.ABOUT,
+                aboutIndex = 0,
+                aboutLegal = false,
+                factoryArmed = false,
+                deviceInfo = info
+            )
+        }
+    }
+
+    /**
+     * 进入设置分类；每个分类是一个独立界面，光标从第一行开始。
+     *
+     * 索引与 [SETTING_CATEGORIES] 严格一一对应（v1.2.0 起共 10 项）：
+     * 5 语音播报、6 存储、7 关于（后两项从主菜单下沉到这里）、8 无障碍、9 更新日志。
+     * 存储与关于不再有自己的入口分支，走 [openStorage] / [openAbout]，
+     * 这样它们进页面前该读的真机信息（容量、版本号）不会被漏掉。
+     */
+    private fun enterSettingCategory(index: Int) {
+        when (index) {
+            6 -> {
+                openStorage()
+                return
+            }
+            7 -> {
+                openAbout()
+                return
+            }
+        }
+        val target = when (index) {
+            0 -> Screen.SETTINGS_SOUND
+            1 -> Screen.SETTINGS_PROFILE
+            2 -> Screen.SETTINGS_DISPLAY
+            3 -> Screen.SETTINGS_NETWORK
+            4 -> Screen.SETTINGS_BATTERY
+            5 -> Screen.SETTINGS_TTS
+            8 -> Screen.SETTINGS_ACCESSIBILITY
+            else -> Screen.SETTINGS_CHANGELOG
+        }
+        _ui.update {
+            it.copy(
+                screen = target,
+                soundMenuIndex = if (target == Screen.SETTINGS_SOUND) 0 else it.soundMenuIndex,
+                profileIndex = if (target == Screen.SETTINGS_PROFILE) it.profile.ordinal else it.profileIndex,
+                displayIndex = if (target == Screen.SETTINGS_DISPLAY) 0 else it.displayIndex,
+                networkIndex = if (target == Screen.SETTINGS_NETWORK) 0 else it.networkIndex,
+                batteryIndex = if (target == Screen.SETTINGS_BATTERY) 0 else it.batteryIndex,
+                ttsIndex = if (target == Screen.SETTINGS_TTS) 0 else it.ttsIndex,
+                accessibilityIndex = if (target == Screen.SETTINGS_ACCESSIBILITY) 0 else it.accessibilityIndex,
+                // 每次进更新日志都从最新版本的第一行开始，不记忆上次看到哪
+                changelogIndex = if (target == Screen.SETTINGS_CHANGELOG) 0 else it.changelogIndex
+            )
+        }
+        if (target == Screen.SETTINGS_NETWORK) refreshNetwork()
+        if (target == Screen.SETTINGS_BATTERY) refreshBattery()
+        if (target == Screen.SETTINGS_ACCESSIBILITY) refreshAccessibilityState()
+    }
+
+    // ---------------------------------------------------------------- 无障碍（v1.1.0）
+
+    /**
+     * 重新核对无障碍授权与连接状态。
+     * 授权在系统设置里改，应用这边只能「回来时再读一次」；状态栏、设置页摘要都读这一份。
+     */
+    fun refreshAccessibilityState() {
+        val enabled = SageAccessibilityService.isEnabledInSettings(getApplication())
+        val connected = SageAccessibilityService.isConnected()
+        _ui.update { it.copy(accessibilityEnabled = enabled, accessibilityConnected = connected) }
+    }
+
+    private fun moveAccessibility(step: Int) {
+        _ui.update {
+            it.copy(accessibilityIndex = wrap(it.accessibilityIndex + step, ACCESSIBILITY_ROW_COUNT))
+        }
+    }
+
+    /** 无障碍页的中键：第 2 行跳系统设置，第 3 行当场试一次打开最近任务 */
+    private fun activateAccessibilityRow(index: Int) {
+        when (index) {
+            1 -> if (!SystemIntents.openAccessibilitySettings(getApplication())) {
+                showHint("本机没有无障碍设置页", HINT_LONG_MS)
+            }
+            2 -> {
+                refreshAccessibilityState()
+                if (SageAccessibilityService.openRecents()) {
+                    showHint("已打开最近任务")
+                } else {
+                    showHint("服务未开启，请点第 2 行去开启", HINT_LONG_MS)
+                }
+            }
+            // 第一行是只读状态，按下去什么都不做
+            else -> Unit
+        }
+    }
+
+    private fun moveChangelog(step: Int) {
+        _ui.update {
+            it.copy(changelogIndex = wrap(it.changelogIndex + step, Changelog.rows.size))
+        }
+    }
+
+    private fun moveSound(step: Int) {
+        _ui.update { it.copy(soundMenuIndex = wrap(it.soundMenuIndex + step, SOUND_ROW_COUNT)) }
+    }
+
+    private fun moveProfile(step: Int) {
+        _ui.update {
+            it.copy(profileIndex = wrap(it.profileIndex + step, SceneProfile.values().size))
+        }
+    }
+
+    private fun moveDisplay(step: Int) {
+        _ui.update { it.copy(displayIndex = wrap(it.displayIndex + step, DISPLAY_ROW_COUNT)) }
+    }
+
+    private fun moveNetwork(step: Int) {
+        _ui.update { it.copy(networkIndex = wrap(it.networkIndex + step, NETWORK_ROW_COUNT)) }
+    }
+
+    /** 读系统电量：粘性广播，不注册接收器、不申请权限 */
+    private fun refreshBattery() {
+        val status = BatteryStatus.read(getApplication())
+        _ui.update { it.copy(batteryPercent = status.percent, batteryCharging = status.charging) }
+    }
+
+    /**
+     * 环境状态：电量、静音、Wi-Fi、蓝牙开关。
+     * v1.2.0 去掉了 App 内状态栏，这里不再读信号格数与「正在使用」这类只供画图标的值；
+     * 剩下的都是控制中心九行要显示的真值，所以除了进出页面时读一次，还有一个 15 秒心跳。
+     */
+    private fun refreshStatusBar() {
+        val context = getApplication<Application>()
+        val battery = BatteryStatus.read(context)
+        val bluetooth = DeviceStatus.readBluetooth(context)
+        _ui.update {
+            it.copy(
+                batteryPercent = battery.percent,
+                batteryCharging = battery.charging,
+                silentMode = SystemToggles.isSilent(context),
+                wifiOn = DeviceStatus.isWifiOn(context),
+                bluetoothOn = bluetooth.first,
+                bluetoothReadable = bluetooth.second
+            )
+        }
+    }
+
+    /**
+     * 状态栏心跳。
+     * 只读电量、信号、铃声这三个便宜的系统值；音乐进度不在这里——
+     * 播放器自己每 200ms 推一次，再加一条轮询只会互相打架。
+     */
+    private fun startStatusTicker() {
+        viewModelScope.launch {
+            while (true) {
+                delay(STATUS_REFRESH_MS)
+                refreshStatusBar()
+                // 停在控制中心时一并刷新九个开关：用户可能刚从系统面板改了 Wi-Fi 回来
+                if (_ui.value.screen == Screen.CONTROL_CENTER) refreshControlStates()
+            }
+        }
+    }
+
+    private fun moveBattery(step: Int) {
+        _ui.update { it.copy(batteryIndex = wrap(it.batteryIndex + step, BATTERY_ROW_COUNT)) }
+    }
+
+    private fun moveStorage(step: Int) {
+        _ui.update { it.copy(storageIndex = wrap(it.storageIndex + step, STORAGE_ROW_COUNT)) }
+    }
+
+    private fun openTools() {
+        _ui.update { it.copy(screen = Screen.TOOLS, toolIndex = 0) }
+    }
+
+    private fun enterTool(index: Int) {
+        when (index) {
+            0 -> _ui.update { it.copy(screen = Screen.CALCULATOR) }
+            1 -> openCalendar()
+            2 -> openNoteList()
+            3 -> _ui.update { it.copy(screen = Screen.STOPWATCH) }
+            4 -> _ui.update { it.copy(screen = Screen.WORLD_CLOCK, worldIndex = 0) }
+            5 -> _ui.update { it.copy(screen = Screen.UNIT_CONVERTER) }
+            else -> _ui.update { it.copy(screen = Screen.ALARM, alarmIndex = 0) }
+        }
+    }
+
+    // ---------------------------------------------------------------- 游戏
+
+    private fun openGames() {
+        stopGameLoop()
+        _ui.update { it.copy(screen = Screen.GAMES, gameIndex = 0) }
+    }
+
+    private fun moveGame(step: Int) {
+        _ui.update { it.copy(gameIndex = wrap(it.gameIndex + step, GAME_ITEMS.size)) }
+    }
+
+    private fun enterGame(index: Int) {
+        if (index == 0) restartSnake() else restartTetris()
+    }
+
+    /**
+     * 开局停在「待开始」：一进界面就开跑会在玩家看清画面之前撞墙。
+     * 确认键或任意方向键都能开始，所以不会让人以为按键失灵。
+     */
+    private fun restartSnake() {
+        stopGameLoop()
+        _ui.update {
+            it.copy(
+                screen = Screen.SNAKE,
+                snake = newSnake(),
+                snakePaused = true,
+                snakeReady = true
+            )
+        }
+    }
+
+    /** 确认键暂停/继续；已经结束的局不再响应，避免把结束态「复活」 */
+    private fun toggleSnakePause() {
+        val state = _ui.value
+        if (state.snake.gameOver) return
+        val paused = !state.snakePaused
+        _ui.update { it.copy(snakePaused = paused, snakeReady = false) }
+        if (paused) stopGameLoop() else startSnakeLoop()
+    }
+
+    /** 转向；若正停在待开始状态，顺手开局，省一次确认 */
+    private fun turnSnake(direction: Direction) {
+        val state = _ui.value
+        if (state.snake.gameOver) return
+        val turning = state.snake.turn(direction)
+        val resume = state.snakePaused
+        _ui.update { it.copy(snake = turning, snakePaused = false, snakeReady = false) }
+        if (resume) startSnakeLoop()
+    }
+
+    /** 蛇自己按固定节奏前进；暂停、结束、离开界面都会让循环自然退出 */
+    private fun startSnakeLoop() {
+        stopGameLoop()
+        snakeJob = viewModelScope.launch {
+            while (true) {
+                delay(SNAKE_TICK_MS)
+                val state = _ui.value
+                if (state.screen != Screen.SNAKE || state.snakePaused || state.snake.gameOver) break
+                val stepped = state.snake.step()
+                // 结束态由界面正文直接显示得分，这里不再弹提示，避免同一句话出现两次
+                _ui.update { it.copy(snake = stepped) }
+                if (stepped.gameOver) break
+            }
+        }
+    }
+
+    private fun restartTetris() {
+        stopGameLoop()
+        _ui.update { it.copy(screen = Screen.TETRIS, tetris = newTetris()) }
+        tetrisJob = viewModelScope.launch {
+            while (true) {
+                delay(TETRIS_TICK_MS)
+                val state = _ui.value
+                if (state.screen != Screen.TETRIS || state.tetris.gameOver) break
+                val fallen = state.tetris.down()
+                _ui.update { it.copy(tetris = fallen) }
+                if (fallen.gameOver) break
+            }
+        }
+    }
+
+    private fun stopGameLoop() {
+        snakeJob?.cancel()
+        snakeJob = null
+        tetrisJob?.cancel()
+        tetrisJob = null
+    }
+
+    // ---------------------------------------------------------------- 多媒体
+
+    private fun openMedia() {
+        stopMediaLoops()
+        _ui.update { it.copy(screen = Screen.MEDIA, mediaIndex = 0) }
+        // 一进多媒体就把各类媒体的数量读出来，右栏直接显示真实条数而不是「未读取」
+        refreshMediaCounts()
+        refreshRecordings(keepSelection = true)
+    }
+
+    /**
+     * 预读三类媒体。
+     * 只在对应列表还空着时填充：用户已经翻过的列表保持原样，免得把光标指向的位置换掉。
+     * 三条查询都走 IO，读的是整库，量级和进具体页面时一样。
+     */
+    private fun refreshMediaCounts() {
+        val app = getApplication<Application>()
+        val audioReady = MediaLibrary.isGranted(app, MediaLibrary.Kind.AUDIO)
+        val videoReady = MediaLibrary.isGranted(app, MediaLibrary.Kind.VIDEO)
+        val imageReady = MediaLibrary.isGranted(app, MediaLibrary.Kind.IMAGE)
+        // 一个都没授权：不用查，进具体页面时会引导申请
+        if (!audioReady && !videoReady && !imageReady) return
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                MediaSnapshot(
+                    audio = if (audioReady) MediaLibrary.audio(app) else emptyList(),
+                    videos = if (videoReady) MediaLibrary.videos(app) else emptyList(),
+                    images = if (imageReady) MediaLibrary.images(app) else emptyList()
+                )
+            }
+            _ui.update {
+                it.copy(
+                    musicTracks = it.musicTracks.ifEmpty { loaded.audio },
+                    videos = it.videos.ifEmpty { loaded.videos },
+                    galleryItems = it.galleryItems.ifEmpty { loaded.images }
+                )
+            }
+        }
+    }
+
+    /** 预读结果，避免在 update 里连写三个字段时重复查库 */
+    private data class MediaSnapshot(
+        val audio: List<MediaItem>,
+        val videos: List<MediaItem>,
+        val images: List<MediaItem>
+    )
+
+    private fun moveMedia(step: Int) {
+        _ui.update { it.copy(mediaIndex = wrap(it.mediaIndex + step, MEDIA_ITEMS.size)) }
+    }
+
+    private fun enterMedia(index: Int) {
+        when (index) {
+            // 音乐、视频、图库都要先读系统媒体库，没有权限时先申请
+            0 -> openMusicList()
+            1 -> {
+                // 进录音页：确保没有半截录音残留，并顺手把已保存的录音读出来
+                stopRecorderLoop()
+                audioRecorder?.cancel()
+                refreshRecordings()
+                _ui.update {
+                    it.copy(
+                        screen = Screen.RECORDER,
+                        recorderRunning = false,
+                        recorderMs = 0L,
+                        waveform = emptyList(),
+                        recorderPermission = when {
+                            hasRecordPermission() -> PermissionState.GRANTED
+                            it.recorderPermission == PermissionState.DENIED -> PermissionState.DENIED
+                            else -> PermissionState.NOT_REQUESTED
+                        }
+                    )
+                }
+            }
+            2 -> openVideoList()
+            3 -> openGallery()
+            // 每次进相机都从拍照模式干净开始，不沿用上次的录像状态
+            else -> _ui.update {
+                it.copy(
+                    screen = Screen.CAMERA,
+                    cameraVideoMode = false,
+                    cameraRecording = false,
+                    cameraMessage = ""
+                )
+            }
+        }
+    }
+
+    // ---- 媒体权限 ----
+
+    /**
+     * 媒体权限的统一入口。
+     * 三个列表共用一套权限，所以哪一页发现没授权都从这里发起，
+     * 真正的系统弹窗由 Activity 的 ActivityResult 完成（见 mediaPermissionTick）。
+     */
+    private fun requestMediaPermission() {
+        _ui.update {
+            it.copy(
+                mediaPermission = PermissionState.NOT_REQUESTED,
+                mediaPermissionTick = it.mediaPermissionTick + 1
+            )
+        }
+        showHint("请允许访问照片与媒体", HINT_LONG_MS)
+    }
+
+    /** 系统权限框回来：给了就把用户刚想看的那一页直接打开，没给就提示去设置 */
+    fun onMediaPermissionResult(granted: Boolean) {
+        _ui.update {
+            it.copy(
+                mediaPermission = if (granted) PermissionState.GRANTED else PermissionState.DENIED,
+                mediaPermissionTick = 0
+            )
+        }
+        if (!granted) {
+            showHint("未允许访问，可在设置里开启", HINT_LONG_MS)
+            return
+        }
+        // 用户是在媒体菜单里点进来的，按光标位置把他送回来
+        when (_ui.value.mediaIndex) {
+            0 -> openMusicList()
+            2 -> openVideoList()
+            3 -> openGallery()
+        }
+    }
+
+    /**
+     * 三个媒体界面的公共前置：先确认这一类媒体有没有权限。
+     * 有权限就顺手把状态同步成 GRANTED（用户可能在系统设置里刚开过，界面状态还停在旧值），
+     * 没权限就发起申请，界面停在原地等结果。
+     */
+    private fun ensureMediaReady(kind: MediaLibrary.Kind, onReady: () -> Unit) {
+        if (!MediaLibrary.isGranted(getApplication(), kind)) {
+            requestMediaPermission()
+            return
+        }
+        if (_ui.value.mediaPermission != PermissionState.GRANTED) {
+            _ui.update { it.copy(mediaPermission = PermissionState.GRANTED) }
+        }
+        onReady()
+    }
+
+    /** 媒体列表的确认键：没授权就先申请，不能弹「请先选择歌曲」这种误导提示 */
+    private fun confirmMediaEntry(action: () -> Unit) {
+        if (_ui.value.mediaReady) action() else requestMediaPermission()
+    }
+
+    // ---- 音乐 ----
+
+    private fun openMusicList() = ensureMediaReady(MediaLibrary.Kind.AUDIO) {
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) {
+                MediaLibrary.audio(getApplication())
+            }
+            // 队列交给控制器：正在放的那首如果还在库里就接着放，重新进列表不会把歌打断
+            MusicController.setQueue(tracks)
+            val playing = MusicController.state.value.index
+            _ui.update {
+                it.copy(screen = Screen.MUSIC_LIST, songIndex = playing, musicQuery = "")
+            }
+            if (tracks.isEmpty()) showHint("本机没有找到音乐", HINT_LONG_MS)
+        }
+    }
+
+    /** 歌曲列表加一位 T9 数字；光标回到过滤结果的第一首 */
+    private fun appendMusicQuery(digit: Char) {
+        _ui.update { it.copy(musicQuery = it.musicQuery + digit, songIndex = 0) }
+    }
+
+    private fun clearMusicQuery() {
+        _ui.update { it.copy(musicQuery = "", songIndex = 0) }
+    }
+
+    /** 音乐搜索：右软键逐字退格 */
+    private fun backspaceMusicQuery() {
+        _ui.update { it.copy(musicQuery = it.musicQuery.dropLast(1), songIndex = 0) }
+    }
+
+    /** 把过滤后列表里的光标位置换算成 musicTracks 里的真实位置 */
+    private fun realSongIndex(displayIndex: Int): Int {
+        val state = _ui.value
+        if (state.musicQuery.isEmpty()) return displayIndex
+        val item = state.visibleMusic.getOrNull(displayIndex) ?: return -1
+        return state.musicTracks.indexOf(item)
+    }
+
+    /** 列表里只挪光标，不动正在放的那首；有搜索时按过滤后的条数移动 */
+    private fun moveSong(step: Int) {
+        _ui.update {
+            val size = if (it.musicQuery.isEmpty()) it.musicTracks.size else it.visibleMusic.size
+            if (size == 0) it else it.copy(songIndex = wrap(it.songIndex + step, size))
+        }
+    }
+
+    /** 列表确认键：从选中的这首开始放；过滤时换算回真实下标 */
+    private fun openMusicPlayer(displayIndex: Int) {
+        val index = realSongIndex(displayIndex)
+        if (index < 0 || _ui.value.musicTracks.getOrNull(index) == null) {
+            showHint("请先选择歌曲")
+            return
+        }
+        _ui.update { it.copy(screen = Screen.MUSIC_PLAYER, songIndex = index) }
+        MusicController.play(index)
+        requestNotificationPermission()
+    }
+
+    /** 播放页中键：暂停 / 继续 */
+    private fun toggleMusic() {
+        MusicController.toggle()
+        requestNotificationPermission()
+    }
+
+    /**
+     * 控制中心第一行：看一眼在放什么，按一下播 / 停。
+     * 队列为空时现读一次音乐库，从第一首开始放——老人从待机按两下就该有声音，
+     * 不该再让他钻进多媒体菜单里找歌。
+     */
+    private fun toggleMusicFromCenter() {
+        if (MusicController.state.value.tracks.isNotEmpty()) {
+            MusicController.toggle()
+            requestNotificationPermission()
+            return
+        }
+        if (!_ui.value.mediaReady) {
+            requestMediaPermission()
+            return
+        }
+        viewModelScope.launch {
+            val tracks = withContext(Dispatchers.IO) { MediaLibrary.audio(getApplication()) }
+            if (tracks.isEmpty()) {
+                showHint("本机没有找到音乐", HINT_LONG_MS)
+                return@launch
+            }
+            MusicController.setQueue(tracks)
+            MusicController.play(0)
+            requestNotificationPermission()
+        }
+    }
+
+    /** 左右键切歌：原本在放就接着放，原本暂停就只换曲目（控制中心与播放页共用） */
+    private fun shiftSong(step: Int) {
+        val state = MusicController.state.value
+        if (state.tracks.isEmpty()) {
+            showHint("还没有在放歌")
+            return
+        }
+        MusicController.play(wrap(state.index + step, state.tracks.size), autoPlay = state.playing)
+        requestNotificationPermission()
+    }
+
+    /**
+     * 音乐进度：左右键按 10 秒为单位前后跳，和视频播放页的操作一致。
+     * 还没按过播放（播放器没建起来）时跳不了，如实提示先播放，
+     * 不把进度数字改掉却不出声。
+     */
+    private fun seekMusic(stepSeconds: Int) {
+        val state = MusicController.state.value
+        if (state.tracks.isEmpty()) {
+            showHint("还没有在放歌")
+            return
+        }
+        val target = state.positionMs + stepSeconds * 1000L
+        if (!MusicController.seekTo(target)) showHint("先按确认键开始播放")
+    }
+
+    /**
+     * Android 13 起，通知栏没授权就看不到播放控制（歌照放，只是没有那条通知）。
+     * 只在第一次播放时问一次，拒绝之后不再打扰。
+     */
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (notificationAsked) return
+        val granted = ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return
+        notificationAsked = true
+        _ui.update { it.copy(musicNotificationTick = it.musicNotificationTick + 1) }
+    }
+
+    /** 通知权限结果：拒绝也照样后台放歌，只是没有通知栏控制，这里只记下不再重问 */
+    fun onNotificationPermissionResult(granted: Boolean) {
+        notificationAsked = true
+        if (!granted) showHint("没给通知权限，锁屏上就没有播放控制", HINT_LONG_MS)
+    }
+
+    // ---- 录音（真实麦克风，停止即落盘） ----
+
+    /**
+     * 中键：开 / 停。
+     * 第一次按下先查 RECORD_AUDIO，没授权就走系统弹窗，授权回来由
+     * onRecordPermissionResult 接着开录，不会让用户再按一次。
+     */
+    private fun toggleRecording() {
+        if (_ui.value.recorderRunning) {
+            val saved = stopRecording()
+            if (saved != null) showHint("已保存 ${RecordingStore.friendlyName(saved)}")
+            return
+        }
+        if (!hasRecordPermission()) {
+            requestRecordPermission()
+            return
+        }
+        startRecording()
+    }
+
+    private fun hasRecordPermission(): Boolean = ContextCompat.checkSelfPermission(
+        getApplication(),
+        Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+
+    private fun requestRecordPermission() {
+        _ui.update {
+            it.copy(
+                recorderPermission = PermissionState.NOT_REQUESTED,
+                recorderPermissionTick = it.recorderPermissionTick + 1
+            )
+        }
+        showHint("请允许使用麦克风", HINT_LONG_MS)
+    }
+
+    /** 系统权限框回来：给了直接开录，没给说清楚去哪儿开 */
+    fun onRecordPermissionResult(granted: Boolean) {
+        _ui.update {
+            it.copy(
+                recorderPermission = if (granted) PermissionState.GRANTED else PermissionState.DENIED,
+                recorderPermissionTick = 0
+            )
+        }
+        if (granted) {
+            startRecording()
+        } else {
+            showHint("未允许使用麦克风，可在设置里开启", HINT_LONG_MS)
+        }
+    }
+
+    private fun startRecording() {
+        val recorder = audioRecorder ?: AudioRecorder(getApplication()).also { audioRecorder = it }
+        val file = recorder.start()
+        if (file == null) {
+            showHint("无法录音，麦克风可能被别的应用占用", HINT_LONG_MS)
+            return
+        }
+        _ui.update {
+            it.copy(recorderRunning = true, recorderMs = 0L, waveform = emptyList())
+        }
+        stopRecorderLoop()
+        recorderJob = viewModelScope.launch {
+            while (true) {
+                delay(RECORDER_STEP_MS)
+                val active = audioRecorder ?: break
+                if (!active.isRecording) break
+                val level = active.amplitude()
+                _ui.update {
+                    it.copy(
+                        recorderMs = active.elapsedMs(),
+                        // 波形只保留最近一格宽度，滚动感来自「新的从右边进来」
+                        waveform = (it.waveform + level).takeLast(WAVEFORM_BARS)
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * 停止并落盘，返回保存好的文件（录得太短会被 AudioRecorder 丢掉并返回 null）。
+     * 界面回到「待机 00:00.00」，文件在录音列表里。
+     */
+    private fun stopRecording(): File? {
+        stopRecorderLoop()
+        val file = audioRecorder?.stop()
+        _ui.update {
+            it.copy(recorderRunning = false, recorderMs = 0L, waveform = emptyList())
+        }
+        return file
+    }
+
+    private fun stopRecorderLoop() {
+        recorderJob?.cancel()
+        recorderJob = null
+    }
+
+    /**
+     * 应用切到后台时调用。
+     * Android 9 起后台用麦克风会被系统静音：继续「录」只会得到一个空的静音文件，
+     * 所以这里直接停下并落盘，回来时用户还能在列表里找到刚才那段。
+     */
+    fun onHostStop() {
+        if (!_ui.value.recorderRunning) return
+        val saved = stopRecording()
+        if (saved != null) {
+            refreshRecordings(keepSelection = true)
+            showHint("已保存 ${RecordingStore.friendlyName(saved)}", HINT_LONG_MS)
+        }
+    }
+
+    /** 录音列表刷新：读目录 + 读每段时长都在 IO 线程，主线程只接收结果 */
+    private fun refreshRecordings(keepSelection: Boolean = false) {
+        viewModelScope.launch {
+            val clips = withContext(Dispatchers.IO) { RecordingStore.list(getApplication()) }
+            _ui.update {
+                val target = if (keepSelection) {
+                    it.recordingIndex.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
+                } else {
+                    0
+                }
+                it.copy(
+                    recordings = clips,
+                    recordingIndex = target,
+                    recordingPlaying = -1,
+                    recordingDeleteArmed = false
+                )
+            }
+        }
+    }
+
+    private fun moveRecording(step: Int) {
+        _ui.update {
+            val size = it.recordings.size
+            if (size == 0) it else it.copy(recordingIndex = wrap(it.recordingIndex + step, size))
+        }
+    }
+
+    /** 中键：播放 / 停止。放的是真实文件，播完自动复位 */
+    private fun playRecording() {
+        val state = _ui.value
+        val clip = state.selectedRecording
+        if (clip == null) {
+            showHint("还没有录音")
+            return
+        }
+        if (state.recordingPlaying == state.recordingIndex) {
+            stopRecordingPlayback()
+            return
+        }
+        releaseRecordingPlayer()
+        val player = MediaPlayer()
+        val started = try {
+            player.setDataSource(clip.path)
+            player.setOnCompletionListener { stopRecordingPlayback() }
+            // 返回 true 表示错误已处理，避免系统再走默认处理打出红字日志
+            player.setOnErrorListener { _, _, _ ->
+                stopRecordingPlayback()
+                showHint("这段录音无法播放", HINT_LONG_MS)
+                true
+            }
+            player.prepare()
+            player.start()
+            true
+        } catch (e: Exception) {
+            false
+        }
+        if (!started) {
+            runCatching { player.release() }
+            showHint("这段录音无法播放", HINT_LONG_MS)
+            return
+        }
+        recordingPlayer = player
+        _ui.update { it.copy(recordingPlaying = state.recordingIndex) }
+    }
+
+    private fun stopRecordingPlayback() {
+        releaseRecordingPlayer()
+        _ui.update { it.copy(recordingPlaying = -1) }
+    }
+
+    private fun releaseRecordingPlayer() {
+        val current = recordingPlayer ?: return
+        recordingPlayer = null
+        runCatching { current.stop() }
+        runCatching { current.release() }
+    }
+
+    /**
+     * 左软键删除：第一次按下只是「上膛」并提示，3 秒内再按才真删。
+     * 老人机上误触一次就丢文件是不可接受的，加这一步比弹对话框更省事。
+     */
+    private fun armDeleteRecording() {
+        val clip = _ui.value.selectedRecording
+        if (clip == null) {
+            showHint("还没有录音")
+            return
+        }
+        if (!_ui.value.recordingDeleteArmed) {
+            _ui.update { it.copy(recordingDeleteArmed = true) }
+            showHint("再按一次删除 ${clip.name}", DELETE_ARM_MS)
+            deleteArmJob?.cancel()
+            deleteArmJob = viewModelScope.launch {
+                delay(DELETE_ARM_MS)
+                _ui.update { it.copy(recordingDeleteArmed = false) }
+            }
+            return
+        }
+        deleteArmJob?.cancel()
+        stopRecordingPlayback()
+        val removed = RecordingStore.delete(clip.path)
+        _ui.update { it.copy(recordingDeleteArmed = false) }
+        refreshRecordings(keepSelection = true)
+        showHint(if (removed) "已删除" else "删除失败，文件可能已被移走")
+    }
+
+    // ---- 视频 ----
+
+    private fun openVideoList() = ensureMediaReady(MediaLibrary.Kind.VIDEO) {
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                MediaLibrary.videos(getApplication())
+            }
+            _ui.update {
+                it.copy(
+                    screen = Screen.VIDEO_LIST,
+                    videos = items,
+                    videoIndex = 0,
+                    videoPlaying = false,
+                    videoDurationMs = items.firstOrNull()?.durationMs ?: 0L
+                )
+            }
+            if (items.isEmpty()) showHint("本机没有找到视频", HINT_LONG_MS)
+        }
+    }
+
+    private fun moveVideo(step: Int) {
+        _ui.update {
+            if (it.videos.isEmpty()) it
+            else it.copy(videoIndex = wrap(it.videoIndex + step, it.videos.size))
+        }
+    }
+
+    /**
+     * 进视频播放界面。真正解码与画面由界面里的 VideoView 负责，
+     * 这里只切换状态并把播放置为 true，让界面按这个状态 start/pause。
+     */
+    private fun openVideoPlayer(index: Int) {
+        val item = _ui.value.videos.getOrNull(index)
+        if (item == null) {
+            showHint("请先选择视频")
+            return
+        }
+        _ui.update {
+            it.copy(
+                screen = Screen.VIDEO_PLAYER,
+                videoIndex = index,
+                videoPlaying = true,
+                videoDurationMs = item.durationMs,
+                videoPositionMs = 0L,
+                videoSeekTarget = null
+            )
+        }
+    }
+
+    private fun toggleVideo() {
+        if (_ui.value.selectedVideo == null) {
+            showHint("请先选择视频")
+            return
+        }
+        _ui.update { it.copy(videoPlaying = !it.videoPlaying) }
+    }
+
+    /**
+     * 播放界面每 300ms 上报一次真实位置。
+     * 跳转要基于真实位置算，而位置只有 VideoView 知道，所以由界面上报、状态留着。
+     */
+    fun onVideoProgress(positionMs: Long, durationMs: Long) {
+        _ui.update {
+            if (it.screen != Screen.VIDEO_PLAYER) it
+            else it.copy(
+                videoPositionMs = positionMs,
+                // 头信息里的时长偶尔偏小，取较大的那个，读数才不会出现「0:05 / 0:03」
+                videoDurationMs = maxOf(it.videoDurationMs, durationMs)
+            )
+        }
+    }
+
+    /** 左右键：快退 / 快进 10 秒。目标写进状态，界面拿去 seek 后再清空 */
+    private fun seekVideo(stepSeconds: Int) {
+        val state = _ui.value
+        if (state.screen != Screen.VIDEO_PLAYER) return
+        if (state.videoDurationMs <= 0L) {
+            showHint("视频还没准备好")
+            return
+        }
+        val target = (state.videoPositionMs + stepSeconds * 1000L)
+            .coerceIn(0L, state.videoDurationMs)
+        _ui.update { it.copy(videoSeekTarget = target, videoPositionMs = target) }
+    }
+
+    /** 界面 seek 完成：清掉请求，避免重组时又跳一次 */
+    fun onVideoSeekApplied() {
+        _ui.update { it.copy(videoSeekTarget = null) }
+    }
+
+    /** 界面里的 VideoView 放完时回调；播放状态归界面持有，这里只负责记下来 */
+    fun onVideoEnded() {
+        if (_ui.value.screen != Screen.VIDEO_PLAYER) return
+        _ui.update { it.copy(videoPlaying = false) }
+        showHint("播放结束")
+    }
+
+    /** 左软键：把播放交给系统，按真实原因给出不同提示而不是一律「没有播放器」 */
+    private fun openVideoExternally() {
+        val message = when (SystemIntents.openVideo(getApplication())) {
+            SystemIntents.VideoOpenResult.OPENED -> "已交给系统播放器"
+            SystemIntents.VideoOpenResult.NO_PERMISSION -> "需照片与媒体权限才能读取本机视频"
+            SystemIntents.VideoOpenResult.NO_VIDEO -> "本机没有找到视频"
+            SystemIntents.VideoOpenResult.NO_PLAYER -> "没有可用的视频播放器"
+        }
+        showHint(message, HINT_LONG_MS)
+    }
+
+    // ---- 图库与相机 ----
+
+    /** 进图库：先查照片权限，再按文件夹分组读出相册 */
+    private fun openGallery() = ensureMediaReady(MediaLibrary.Kind.IMAGE) {
+        refreshGalleryFolders()
+        _ui.update {
+            it.copy(
+                screen = Screen.GALLERY_LIST,
+                galleryInFolder = false,
+                galleryFolderIndex = 0,
+                galleryIndex = 0,
+                galleryImage = null,
+                galleryLoading = false
+            )
+        }
+    }
+
+    /** 从 MediaStore 重新读文件夹分组；拍照/录像保存后也调用它刷新 */
+    private fun refreshGalleryFolders() {
+        viewModelScope.launch {
+            val folders = withContext(Dispatchers.IO) {
+                MediaLibrary.imageFolders(getApplication())
+            }
+            _ui.update {
+                it.copy(
+                    galleryFolders = folders,
+                    galleryFolderIndex = if (folders.isEmpty()) 0
+                        else it.galleryFolderIndex.coerceIn(0, folders.size - 1)
+                )
+            }
+        }
+    }
+
+    /** 打开选中的文件夹，把该文件夹的照片读进 galleryItems */
+    private fun enterGalleryFolder(index: Int) {
+        val folder = _ui.value.galleryFolders.getOrNull(index)
+        if (folder == null) {
+            showHint("没有选中的文件夹")
+            return
+        }
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                MediaLibrary.imagesInFolder(getApplication(), folder.name)
+            }
+            _ui.update {
+                it.copy(
+                    galleryInFolder = true,
+                    galleryItems = items,
+                    galleryIndex = 0,
+                    galleryImage = null
+                )
+            }
+        }
+    }
+
+    /** 从文件夹返回文件夹列表 */
+    private fun exitGalleryFolder() {
+        _ui.update {
+            it.copy(
+                galleryInFolder = false,
+                galleryItems = emptyList(),
+                galleryIndex = 0,
+                galleryImage = null
+            )
+        }
+    }
+
+    /**
+     * 看图页：把当前这张交给系统图库看大图（ACTION_VIEW）。
+     *
+     * v1.2.0 不再在 App 内自己做全屏缩放：液晶屏只有几厘米见方，捏合手势在这个尺寸上
+     * 又难对准又没有实际收益，交给系统看图应用能双指缩放、能分享、能识别。
+     * App 里保留的只是一个「原图预览」，点击图片或按确认键都会跳出去。
+     */
+    private fun openGalleryInSystem() {
+        val state = _ui.value
+        // 相机本次运行里拍的照片只存在内存（Bitmap），没有可交给系统的 Uri
+        val uri = state.galleryItems.getOrNull(state.galleryIndex)?.uri
+        if (uri == null) {
+            showHint("这张照片只在应用内，无法交给系统图库", HINT_LONG_MS)
+            return
+        }
+        // 交给系统图库：它负责缩放、分享、识别，比在几厘米见方的屏上自己捏合更实用
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "image/*")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val pm = getApplication<Application>().packageManager
+        val opened = intent.resolveActivity(pm) != null &&
+            runCatching { getApplication<Application>().startActivity(intent) }.isSuccess
+        if (!opened) showHint("本机没有可用的看图应用", HINT_LONG_MS)
+    }
+
+    /** 看图页点图片：与确认键、左软键同一个动作，交给系统图库看大图 */
+    fun onGalleryOpenExternal() = openGalleryInSystem()
+
+    /** 看图页屏内返回按钮：回到照片列表 */
+    fun onGalleryViewBack() {
+        _ui.update { it.copy(screen = Screen.GALLERY_LIST) }
+    }
+
+    /** 文件夹列表里挪光标 */
+    private fun moveGalleryFolder(step: Int) {
+        _ui.update {
+            val size = it.galleryFolders.size
+            if (size == 0) it else it.copy(galleryFolderIndex = wrap(it.galleryFolderIndex + step, size))
+        }
+    }
+
+    /** 列表里挪光标：只移动高亮，不解码图片，翻得再快也不吃内存 */
+    private fun moveGallery(step: Int) {
+        _ui.update {
+            val count = it.galleryCount
+            if (count == 0) it else it.copy(galleryIndex = wrap(it.galleryIndex + step, count))
+        }
+    }
+
+    /** 进看图页：先把上一张的位图清掉，再按当前序号解码 */
+    private fun openGalleryView(index: Int) {
+        _ui.update {
+            val count = it.galleryCount
+            if (count == 0) {
+                it
+            } else {
+                it.copy(
+                    screen = Screen.GALLERY_VIEW,
+                    galleryIndex = wrap(index, count),
+                    galleryImage = null
+                )
+            }
+        }
+        loadCurrentPhoto()
+    }
+
+    /** 看图页左右翻：先切序号，再解码新的一张 */
+    private fun shiftGallery(step: Int) {
+        _ui.update {
+            val count = it.galleryCount
+            if (count == 0) it
+            else it.copy(
+                galleryIndex = wrap(it.galleryIndex + step, count),
+                galleryImage = null
+            )
+        }
+        loadCurrentPhoto()
+    }
+
+    /**
+     * 解码当前选中的那张系统照片。
+     * 本次运行里用相机拍的照片本来就在内存里，不需要再解码，直接把位图交给界面。
+     * 解码在 IO 线程进行，回来时用户可能已经翻到别的图，因此要核对序号。
+     */
+    private fun loadCurrentPhoto() {
+        val state = _ui.value
+        val index = state.galleryIndex
+        val item = state.galleryItems.getOrNull(index)
+        if (item == null) {
+            // 选中的是相机实拍，或者列表已经空了；界面直接读 cameraShots
+            _ui.update { it.copy(galleryImage = null, galleryLoading = false) }
+            return
+        }
+        _ui.update { it.copy(galleryImage = null, galleryLoading = true) }
+        photoJob?.cancel()
+        photoJob = viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                MediaLibrary.loadBitmap(getApplication(), item.uri, IMAGE_MAX_PX)
+            }
+            val current = _ui.value
+            if (current.screen == Screen.GALLERY_VIEW && current.galleryIndex == index) {
+                _ui.update { it.copy(galleryImage = bitmap, galleryLoading = false) }
+                if (bitmap == null) showHint("这张图打不开", HINT_LONG_MS)
+            }
+        }
+    }
+
+    // ---- CameraX ----
+
+    /** 进入相机页：确认权限状态，就绪则交给 Compose 绑定 CameraX */
+    private fun requestCamera() {
+        val granted = ContextCompat.checkSelfPermission(
+            getApplication<Application>(), Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        _ui.update {
+            it.copy(
+                cameraPermission = if (granted) PermissionState.GRANTED else PermissionState.NOT_REQUESTED,
+                cameraVideoMode = false,
+                cameraRecording = false,
+                cameraMessage = ""
+            )
+        }
+    }
+
+    /** 相机页缺权限时由界面触发一次申请 */
+    fun requestCameraPermission() {
+        _ui.update { it.copy(cameraPermissionTick = it.cameraPermissionTick + 1) }
+    }
+
+    fun onCameraPermissionResult(granted: Boolean) {
+        _ui.update {
+            it.copy(
+                cameraPermission = if (granted) PermissionState.GRANTED else PermissionState.DENIED,
+                cameraMessage = if (granted) "" else "相机权限被拒绝，去系统设置开启"
+            )
+        }
+    }
+
+    /** 相机确认键：拍照模式拍一张；录像模式开始/停止录像 */
+    private fun activateCamera() {
+        val state = _ui.value
+        if (state.cameraPermission != PermissionState.GRANTED) {
+            requestCameraPermission()
+            return
+        }
+        if (!state.cameraVideoMode) {
+            _ui.update { it.copy(cameraPhotoTick = it.cameraPhotoTick + 1) }
+        } else if (state.cameraRecording) {
+            _ui.update { it.copy(cameraRecordStopTick = it.cameraRecordStopTick + 1) }
+        } else {
+            _ui.update { it.copy(cameraRecordStartTick = it.cameraRecordStartTick + 1) }
+        }
+    }
+
+    /** 相机左软键：在拍照 / 录像之间切换；录像中不允许切模式 */
+    private fun toggleCameraMode() {
+        if (_ui.value.cameraRecording) {
+            showHint("请先停止录像")
+            return
+        }
+        _ui.update { it.copy(cameraVideoMode = !it.cameraVideoMode) }
+    }
+
+    /** 拍照/录像完成：刷新相册并提示 */
+    fun onCameraMediaSaved(isVideo: Boolean) {
+        showHint(if (isVideo) "视频已保存到相册" else "照片已保存到相册", 1500L)
+        refreshGalleryFolders()
+        _ui.update { it.copy(cameraFlashTick = if (isVideo) it.cameraFlashTick else it.cameraFlashTick + 1) }
+    }
+
+    fun onCameraError(message: String) {
+        _ui.update { it.copy(cameraMessage = message) }
+        showHint(message, HINT_LONG_MS)
+    }
+
+    fun onCameraRecordingChanged(recording: Boolean) {
+        _ui.update { it.copy(cameraRecording = recording) }
+    }
+
+    // ---- 壁纸 ----
+
+    /** 让 Activity 拉起系统图片选择器；选中的 Uri 由 [onWallpaperPicked] 回填 */
+    private fun requestWallpaperPicker() {
+        _ui.update { it.copy(wallpaperPickerTick = it.wallpaperPickerTick + 1) }
+    }
+
+    /**
+     * 选择器给的 content:// Uri 只在本次进程内有效，重启后就失效了——
+     * 之前直接存字符串，所以「退出软件壁纸就没了」。这里把图复制到应用私有目录再存 file://，
+     * 之后无论重启、杀进程都能正常读。
+     */
+    fun onWallpaperPicked(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val app = getApplication<Application>()
+                    val dest = java.io.File(app.filesDir, "wallpaper.img")
+                    val input = app.contentResolver.openInputStream(uri)
+                        ?: return@runCatching ""
+                    input.use { src -> dest.outputStream().use { out -> src.copyTo(out) } }
+                    Uri.fromFile(dest).toString()
+                }.getOrDefault("")
+            }
+            if (saved.isEmpty()) {
+                showHint("壁纸设置失败，换一张试试", HINT_LONG_MS)
+                return@launch
+            }
+            settingsPrefs.edit().putString(KEY_WALLPAPER, saved).apply()
+            _ui.update { it.copy(wallpaperUri = saved) }
+            showHint("壁纸已设置")
+        }
+    }
+
+    /** 启动时读壁纸；旧版本存的 content:// 已经失效，顺手清掉，避免留下一张永远加载不出的路径 */
+    private fun loadWallpaper(): String {
+        val raw = settingsPrefs.getString(KEY_WALLPAPER, "").orEmpty()
+        if (raw.isEmpty()) return ""
+        val path = if (raw.startsWith("file://")) Uri.parse(raw).path else null
+        if (path == null || !java.io.File(path).exists()) {
+            settingsPrefs.edit().remove(KEY_WALLPAPER).apply()
+            return ""
+        }
+        return raw
+    }
+
+    fun clearWallpaper() {
+        settingsPrefs.edit().remove(KEY_WALLPAPER).apply()
+        _ui.update { it.copy(wallpaperUri = "") }
+        showHint("已恢复默认背景")
+    }
+
+    /**
+     * 系统相机回传的缩略图。null 表示用户取消；成功则入图库并播一次白屏闪光。
+     * 图只存在内存里，不写文件，因此不需要任何存储权限。
+     */
+    fun onCameraResult(bitmap: Bitmap?) {
+        if (bitmap == null) {
+            showHint("已取消拍照")
+            return
+        }
+        _ui.update {
+            it.copy(
+                cameraShots = listOf(bitmap) + it.cameraShots,
+                cameraFlashTick = it.cameraFlashTick + 1
+            )
+        }
+        showHint("照片已保存至图库", 1500L)
+    }
+
+    /** 设备没有相机应用时由 Activity 捕获异常后回调到这里 */
+    fun onCameraUnavailable() {
+        showHint("无可用相机")
+    }
+
+    /** 打开录音列表：录音页右软键的入口，保存后也会自动跳过来 */
+    /** 打开录音列表：录音页左软键的入口。正在录就先停下并落盘，不留半截文件 */
+    private fun openRecorderList() {
+        val saved = stopRecording()
+        refreshRecordings()
+        _ui.update { it.copy(screen = Screen.RECORDER_LIST, recordingPlaying = -1) }
+        if (saved != null) showHint("已保存 ${RecordingStore.friendlyName(saved)}")
+    }
+
+    /**
+     * 离开多媒体时收掉录音相关资源。
+     * 音乐不在这里停：它由前台服务和控制器持有，进多媒体菜单不该把正在放的歌掐掉。
+     */
+    private fun stopMediaLoops() {
+        // 麦克风更要注意：不 stop 的话别的应用拿不到麦克风，用户会以为手机坏了
+        stopRecorderLoop()
+        audioRecorder?.cancel()
+        releaseRecordingPlayer()
+    }
+
+    // ---------------------------------------------------------------- 计算器
+
+    private fun calculatorDigit(digit: Char) {
+        _ui.update { it.copy(calculator = it.calculator.digit(digit)) }
+    }
+
+    private fun calculatorDot() {
+        _ui.update { it.copy(calculator = it.calculator.dot()) }
+    }
+
+    private fun calculatorOperator() {
+        _ui.update { it.copy(calculator = it.calculator.nextOperator()) }
+    }
+
+    private fun calculatorEquals() {
+        _ui.update { it.copy(calculator = it.calculator.evaluate()) }
+    }
+
+    private fun calculatorBackspace() {
+        _ui.update { it.copy(calculator = it.calculator.backspace()) }
+    }
+
+    private fun calculatorClear() {
+        _ui.update { it.copy(calculator = it.calculator.clear()) }
+    }
+
+    // ---------------------------------------------------------------- 日历
+
+    private fun openCalendar(fromStandby: Boolean = false) {
+        val now = java.util.Calendar.getInstance()
+        _ui.update {
+            it.copy(
+                screen = Screen.CALENDAR,
+                calendarYear = now.get(java.util.Calendar.YEAR),
+                calendarMonth = now.get(java.util.Calendar.MONTH) + 1,
+                calendarFromStandby = fromStandby
+            )
+        }
+    }
+
+    /** 跨年时自动进退位；年份不设上下限，切换时只做整数加减 */
+    private fun shiftCalendar(monthStep: Int = 0, yearStep: Int = 0) {
+        _ui.update { state ->
+            var year = state.calendarYear + yearStep
+            var month = state.calendarMonth + monthStep
+            while (month > 12) {
+                month -= 12
+                year += 1
+            }
+            while (month < 1) {
+                month += 12
+                year -= 1
+            }
+            state.copy(calendarYear = year, calendarMonth = month)
+        }
+    }
+
+    private fun goToday() {
+        val now = java.util.Calendar.getInstance()
+        _ui.update {
+            it.copy(
+                calendarYear = now.get(java.util.Calendar.YEAR),
+                calendarMonth = now.get(java.util.Calendar.MONTH) + 1
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------- 记事本
+
+    private fun openNoteList() {
+        _ui.update { it.copy(screen = Screen.NOTE_LIST, noteIndex = 0) }
+        refreshNotes()
+    }
+
+    private fun refreshNotes() {
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) { noteRepository.getAll() }
+            _ui.update {
+                it.copy(
+                    notes = list,
+                    noteIndex = it.noteIndex.coerceIn(0, maxOf(0, list.size - 1))
+                )
+            }
+        }
+    }
+
+    private fun startNewNote() {
+        t9.reset()
+        clearPinyin()
+        _ui.update {
+            it.copy(
+                screen = Screen.NOTE_EDIT,
+                noteDraft = "",
+                noteEditingAt = 0L,
+                pinyinMode = true,
+                upperCase = false
+            )
+        }
+    }
+
+    private fun openNoteDetail() {
+        val state = _ui.value
+        val note = state.notes.getOrNull(state.noteIndex)
+        if (note == null) {
+            showHint("暂无笔记")
+            return
+        }
+        t9.reset()
+        clearPinyin()
+        _ui.update {
+            it.copy(
+                screen = Screen.NOTE_EDIT,
+                noteDraft = note.content,
+                noteEditingAt = note.timestamp,
+                pinyinMode = true,
+                upperCase = false
+            )
+        }
+    }
+
+    /** 保存：编辑已有笔记时先按时间戳删掉旧的再插入，保持“最新在前”的排序约定 */
+    private fun saveNote() {
+        val state = _ui.value
+        val content = state.noteDraft.trim()
+        if (content.isEmpty()) {
+            showHint("内容为空")
+            return
+        }
+        val editingAt = state.noteEditingAt
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) {
+                if (editingAt != 0L) noteRepository.delete(editingAt)
+                noteRepository.add(Note(content, System.currentTimeMillis()))
+            }
+            t9.reset()
+            _ui.update {
+                it.copy(
+                    notes = list,
+                    noteIndex = 0,
+                    screen = Screen.NOTE_LIST,
+                    noteDraft = "",
+                    noteEditingAt = 0L
+                )
+            }
+            showHint("已保存")
+        }
+    }
+
+    private fun deleteCurrentNote() {
+        val state = _ui.value
+        val note = state.notes.getOrNull(state.noteIndex) ?: return
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) { noteRepository.delete(note.timestamp) }
+            _ui.update {
+                it.copy(
+                    notes = list,
+                    noteIndex = it.noteIndex.coerceIn(0, maxOf(0, list.size - 1))
+                )
+            }
+            showHint("已删除", 1000L)
+        }
+    }
+
+    // ---------------------------------------------------------------- 秒表
+
+    private fun toggleStopwatch() {
+        val now = System.currentTimeMillis()
+        _ui.update { state ->
+            if (state.stopwatchRunning) {
+                state.copy(
+                    stopwatchRunning = false,
+                    stopwatchBaseMs = state.stopwatchBaseMs + (now - state.stopwatchStartedAt)
+                )
+            } else {
+                state.copy(stopwatchRunning = true, stopwatchStartedAt = now)
+            }
+        }
+    }
+
+    private fun resetStopwatch() {
+        _ui.update {
+            it.copy(stopwatchRunning = false, stopwatchBaseMs = 0L, stopwatchStartedAt = 0L)
+        }
+    }
+
+    // ---------------------------------------------------------------- 单位换算
+
+    private fun converterDigit(digit: Char) {
+        if (!digit.isDigit()) return
+        _ui.update { state ->
+            if (state.converterInput.length >= CONVERTER_MAX_LENGTH) {
+                state
+            } else {
+                val base = if (state.converterInput == "0") "" else state.converterInput
+                state.copy(converterInput = base + digit)
+            }
+        }
+    }
+
+    private fun converterDot() {
+        _ui.update { state ->
+            if (state.converterInput.contains('.')) state
+            else state.copy(
+                converterInput = if (state.converterInput.isEmpty()) "0." else state.converterInput + "."
+            )
+        }
+    }
+
+    private fun converterBackspace() {
+        _ui.update { it.copy(converterInput = it.converterInput.dropLast(1)) }
+    }
+
+    private fun converterClear() {
+        _ui.update { it.copy(converterInput = "") }
+    }
+
+    private fun shiftCategory(step: Int) {
+        _ui.update { state ->
+            val category = wrap(state.converterCategory + step, UnitConverter.categories.size)
+            state.copy(converterCategory = category, converterPair = 0)
+        }
+    }
+
+    private fun shiftPair(step: Int) {
+        _ui.update { state ->
+            val count = UnitConverter.pairCount(state.converterCategory)
+            state.copy(converterPair = wrap(state.converterPair + step, count))
+        }
+    }
+
+    // ---------------------------------------------------------------- 闹钟（仅界面）
+
+    private fun toggleAlarm() {
+        _ui.update { state ->
+            val index = state.alarmIndex.coerceIn(0, state.alarms.lastIndex)
+            val updated = state.alarms.toMutableList()
+            updated[index] = updated[index].copy(enabled = !updated[index].enabled)
+            state.copy(alarms = updated)
+        }
+    }
+
+    /** 左键：小时 +1，23 之后回到 0 */
+    private fun shiftAlarmHour() {
+        _ui.update { state ->
+            val index = state.alarmIndex.coerceIn(0, state.alarms.lastIndex)
+            val updated = state.alarms.toMutableList()
+            updated[index] = updated[index].copy(hour = (updated[index].hour + 1) % 24)
+            state.copy(alarms = updated)
+        }
+    }
+
+    /** 右键：分钟 +5，55 之后回到 0 */
+    private fun shiftAlarmMinute() {
+        _ui.update { state ->
+            val index = state.alarmIndex.coerceIn(0, state.alarms.lastIndex)
+            val updated = state.alarms.toMutableList()
+            updated[index] = updated[index].copy(minute = (updated[index].minute + 5) % 60)
+            state.copy(alarms = updated)
+        }
+    }
+
+    // ---------------------------------------------------------------- 通讯录
+
+    /** 搜索条件最多 12 位，够按全拼数字找人，也不会无限增长 */
+    private fun appendContactQuery(digit: Char) {
+        val state = _ui.value
+        if (state.permission != PermissionState.GRANTED) return
+        if (state.contactQuery.length >= MAX_CONTACT_QUERY) return
+        val query = state.contactQuery + digit
+        val hits = state.contacts.count {
+            ContactFilter.matches(it.searchDigits, it.number, query)
+        }
+        _ui.update { it.copy(contactQuery = query, contactIndex = 0) }
+        if (hits == 0) showHint("无匹配联系人")
+    }
+
+    private fun clearContactQuery() {
+        _ui.update { it.copy(contactQuery = "", contactIndex = 0) }
+    }
+
+    /**
+     * 搜索框退格：只删最后一个字符，光标回到第一项。
+     * v1.1.0 之前这里是「一次清空」，和右软键的「退格」语义对不上，改成逐字退。
+     */
+    private fun backspaceContactQuery() {
+        _ui.update { it.copy(contactQuery = it.contactQuery.dropLast(1), contactIndex = 0) }
+    }
+
+    /** 搜索框直接写入（系统键盘 / 硬件键盘走这条），与 T9 数字过滤共用同一个查询串 */
+    fun onContactQueryChange(text: String) {
+        _ui.update {
+            it.copy(contactQuery = text.take(MAX_CONTACT_QUERY), contactIndex = 0)
+        }
+    }
+
+    /** 编辑页姓名：系统键盘输入直接落到字段上，同时清掉拼音缓冲，避免两套输入打架 */
+    fun onEditingNameChange(text: String) {
+        t9.reset()
+        _ui.update {
+            it.copy(
+                editingContactName = text.take(MAX_CONTACT_NAME),
+                pinyinDigits = "",
+                candidates = emptyList(),
+                candidateIndex = 0,
+                pinyinSyllables = emptyList()
+            )
+        }
+    }
+
+    /** 编辑页号码：只留数字与 +，最长 20 位 */
+    fun onEditingNumberChange(text: String) {
+        _ui.update {
+            it.copy(
+                editingContactNumber = text.filter { c -> c.isDigit() || c == '+' }
+                    .take(MAX_DIAL_LENGTH)
+            )
+        }
+    }
+
+    /** 写短信收件人：同上，号码栏不收汉字 */
+    fun onSmsRecipientChange(text: String) {
+        val number = text.filter { c -> c.isDigit() || c == '+' || c == ' ' || c == '-' }
+            .take(MAX_DIAL_LENGTH)
+        _ui.update { it.copy(smsRecipient = number) }
+        refreshDialMatchedName(number)
+    }
+
+    /** 写短信正文 / 记事本正文：系统键盘输入直接写当前界面的草稿 */
+    fun onDraftChange(text: String) {
+        t9.reset()
+        _ui.update {
+            if (it.screen == Screen.NOTE_EDIT) {
+                it.copy(noteDraft = text, pinyinDigits = "", candidates = emptyList())
+            } else {
+                it.copy(messageText = text, pinyinDigits = "", candidates = emptyList())
+            }
+        }
+    }
+
+    private fun openContacts(fromStandby: Boolean = false) {
+        val state = _ui.value
+        _ui.update {
+            it.copy(
+                screen = Screen.CONTACTS,
+                contactIndex = 0,
+                contactQuery = "",
+                contactsFromStandby = fromStandby,
+                contactsLoading = state.permission == PermissionState.GRANTED
+            )
+        }
+        when (state.permission) {
+            PermissionState.GRANTED -> loadContacts()
+            PermissionState.NOT_REQUESTED -> requestContactsPermission()
+            PermissionState.DENIED -> Unit
+        }
+    }
+
+    private fun requestContactsPermission() {
+        _ui.update { it.copy(permissionRequestTick = it.permissionRequestTick + 1) }
+    }
+
+    fun onContactsPermissionResult(granted: Boolean) {
+        if (granted) {
+            _ui.update {
+                it.copy(permission = PermissionState.GRANTED, permissionRequestTick = 0)
+            }
+            if (_ui.value.screen == Screen.CONTACTS) loadContacts()
+        } else {
+            _ui.update {
+                it.copy(
+                    permission = PermissionState.DENIED,
+                    contactsLoading = false,
+                    contacts = emptyList(),
+                    permissionRequestTick = 0
+                )
+            }
+        }
+    }
+
+    private fun loadContacts() {
+        _ui.update { it.copy(contactsLoading = true) }
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) { queryContacts() }
+            _ui.update {
+                it.copy(contacts = list, contactsLoading = false, contactIndex = 0)
+            }
+        }
+    }
+
+    private fun openContactDetail() {
+        val state = _ui.value
+        if (state.visibleContacts.getOrNull(state.contactIndex) == null) {
+            showHint("暂无联系人")
+        } else {
+            _ui.update {
+                it.copy(screen = Screen.CONTACT_DETAIL, detailIndex = it.contactIndex)
+            }
+        }
+    }
+
+    /** 查询放 IO 线程；结果回主线程由协程自动切回 */
+    private fun queryContacts(): List<ContactEntry> {
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        )
+        val sortOrder = ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+        // 同一号码可能有多条（不同账号、不同号码类型），按号码去重后按姓名排序
+        val deduped = LinkedHashMap<String, ContactEntry>()
+        try {
+            getApplication<Application>().contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                null,
+                null,
+                sortOrder
+            )?.use { cursor ->
+                val nameIndex = cursor.getColumnIndexOrThrow(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                )
+                val numberIndex = cursor.getColumnIndexOrThrow(
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                )
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameIndex)?.trim().orEmpty()
+                    val number = cursor.getString(numberIndex)
+                        ?.filter { it.isDigit() || it == '+' }
+                        .orEmpty()
+                    if (number.length < 3) continue
+                    if (!deduped.containsKey(number)) {
+                        val label = name.ifEmpty { "未命名" }
+                        deduped[number] = ContactEntry(
+                            name = label,
+                            number = number,
+                            searchDigits = ContactFilter.buildIndex(label)
+                        )
+                    }
+                }
+            }
+        } catch (e: SecurityException) {
+            return emptyList()
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        return deduped.values.sortedBy { it.name }
+    }
+
+    /**
+     * 详情页要拨的号码。
+     * 与详情页显示同一来源（[UiState.selectedContact]），搜索过滤后下标才对得上。
+     */
+    private fun selectedContactNumber(): String? = _ui.value.selectedContact?.number
+
+    // ---------------------------------------------------------------- 设置：声音
+
+    private fun activateSoundRow(index: Int) {
+        when (index) {
+            0 -> {
+                val enabled = !_ui.value.soundEnabled
+                _ui.update { it.copy(soundEnabled = enabled) }
+                settingsPrefs.edit().putBoolean(KEY_SOUND, enabled).apply()
+                showHint(if (enabled) "按键音已开启" else "按键音已关闭")
+            }
+            1 -> {
+                // 省电模式强制关振动，这里直接拒绝并说明原因，免得用户以为开关坏了
+                if (_ui.value.powerSaving) {
+                    showHint("省电模式下振动不可用")
+                    return
+                }
+                val enabled = !_ui.value.vibrateEnabled
+                _ui.update { it.copy(vibrateEnabled = enabled) }
+                settingsPrefs.edit().putBoolean(KEY_VIBRATE, enabled).apply()
+                showHint(if (enabled) "振动已开启" else "振动已关闭")
+            }
+            else -> previewRingtone()
+        }
+    }
+
+    /** 左右键切铃声档位；电话与短信各自记住，互不影响 */
+    private fun shiftRingtone(step: Int) {
+        val state = _ui.value
+        if (state.soundMenuIndex == 2) {
+            val next = wrap(state.ringtoneCall + step, RINGTONE_NAMES.size)
+            settingsPrefs.edit().putInt(KEY_RING_CALL, next).apply()
+            _ui.update { it.copy(ringtoneCall = next) }
+            showHint("电话铃声：${RINGTONE_NAMES[next]}")
+        } else {
+            val next = wrap(state.ringtoneSms + step, RINGTONE_NAMES.size)
+            settingsPrefs.edit().putInt(KEY_RING_SMS, next).apply()
+            _ui.update { it.copy(ringtoneSms = next) }
+            showHint("短信铃声：${RINGTONE_NAMES[next]}")
+        }
+    }
+
+    /** 试听交给界面层：ToneGenerator 由 SoundVibrate 持有，ViewModel 不碰音频资源 */
+    private fun previewRingtone() {
+        val state = _ui.value
+        val index = if (state.soundMenuIndex == 2) state.ringtoneCall else state.ringtoneSms
+        _ui.update {
+            it.copy(
+                ringtonePreviewTick = it.ringtonePreviewTick + 1,
+                ringtonePreviewIndex = index
+            )
+        }
+        showHint("试听：${RINGTONE_NAMES[index]}")
+    }
+
+    // ---------------------------------------------------------------- 设置：情景模式
+
+    private fun applyProfile(index: Int) {
+        val profile = SceneProfile.values().getOrNull(index) ?: return
+        val maxRing = RINGTONE_NAMES.size - 1
+        // 预设一次性落到 SharedPreferences，避免只改了界面状态、重启后又变回原样
+        settingsPrefs.edit()
+            .putString(KEY_PROFILE, profile.name)
+            .putBoolean(KEY_SOUND, profile.sound)
+            .putBoolean(KEY_VIBRATE, profile.vibrate)
+            .apply()
+        _ui.update {
+            it.copy(
+                profile = profile,
+                profileIndex = index,
+                soundEnabled = profile.sound,
+                vibrateEnabled = profile.vibrate,
+                ringtoneCall = if (profile.maxRing) maxRing else it.ringtoneCall,
+                ringtoneSms = if (profile.maxRing) maxRing else it.ringtoneSms
+            )
+        }
+        // 情景模式改的是「这台机器响不响」：会议、学习模式顺手把系统铃声也压成静音，
+        // 其余的恢复响铃。改系统铃声要勿扰访问权限，没有权限时改不动，
+        // 这时只说应用内已切换，并在提示里点出「系统静音需勿扰权限」，不装成已经静音了。
+        val wantSilent = !profile.sound
+        val ringerChanged = SystemToggles.setSilent(getApplication(), wantSilent)
+        if (ringerChanged) _ui.update { it.copy(silentMode = wantSilent) }
+        if (wantSilent && !ringerChanged) {
+            // 没有勿扰权限时系统不让改铃声：说清原因，并且只在本次运行里送一次授权页。
+            // 每次切模式都跳系统设置会把用户搞糊涂（他只想换个模式），
+            // 但第一次必须给条路，否则手机照样响，他会以为这个功能坏了。
+            if (!dndGuideShown) {
+                dndGuideShown = true
+                showHint("系统静音需勿扰权限，已打开设置", HINT_LONG_MS)
+                SystemIntents.openNotificationPolicySettings(getApplication())
+            } else {
+                showHint("同步系统静音需勿扰权限", HINT_LONG_MS)
+            }
+            return
+        }
+        showHint("已切换到${profile.label}模式")
+    }
+
+    // ---------------------------------------------------------------- 设置：显示
+
+    private fun shiftBrightness(step: Int) {
+        if (_ui.value.powerSaving) {
+            showHint("省电模式锁定 1 档亮度")
+            return
+        }
+        val next = (_ui.value.brightness + step).coerceIn(BRIGHTNESS_MIN, BRIGHTNESS_MAX)
+        if (next == _ui.value.brightness) return
+        settingsPrefs.edit().putInt(KEY_BRIGHTNESS, next).apply()
+        _ui.update { it.copy(brightness = next) }
+        showHint("亮度：$next 档")
+    }
+
+    private fun shiftTimeout(step: Int) {
+        val next = wrap(_ui.value.timeoutIndex + step, SCREEN_TIMEOUT_LABELS.size)
+        settingsPrefs.edit().putInt(KEY_TIMEOUT, next).apply()
+        _ui.update { it.copy(timeoutIndex = next) }
+        showHint("亮屏时间：${SCREEN_TIMEOUT_LABELS[next]}")
+    }
+
+    /**
+     * 切换界面缩放档位。写盘后立刻更新状态，屏幕与键盘在同一次重组里换字号，
+     * 用户按一下就能看到结果，不需要退出界面。
+     */
+    private fun shiftUiScale(step: Int) {
+        val next = _ui.value.uiScale.shift(step)
+        if (next == _ui.value.uiScale) return
+        settingsPrefs.edit().putString(KEY_UI_SCALE, next.name).apply()
+        _ui.update { it.copy(uiScale = next) }
+        showHint("界面缩放：${next.label}")
+    }
+
+    // ---------------------------------------------------------------- 设置：网络
+
+    /**
+     * 网络页只读系统状态，没有开关能力（普通应用改不了 Wi-Fi/蓝牙）。
+     * 前三行确认键等于重新读一次，后两行跳系统设置让用户自己改。
+     */
+    private fun activateNetworkRow(index: Int) {
+        when (index) {
+            3 -> toggleDirectDial()
+            4 -> {
+                val opened = SystemIntents.openWifiSettings(getApplication())
+                showHint(if (opened) "已打开系统 Wi-Fi 设置" else "本机没有该设置页")
+            }
+            5 -> {
+                val opened = SystemIntents.openBluetoothSettings(getApplication())
+                showHint(if (opened) "已打开系统蓝牙设置" else "本机没有该设置页")
+            }
+            else -> {
+                refreshNetwork()
+                showHint("已刷新网络状态")
+            }
+        }
+    }
+
+    /** 直接拨号开关；开启后绿键先查 CALL_PHONE，只在真正拨号时才申请权限 */
+    private fun toggleDirectDial() {
+        val enabled = !_ui.value.directDial
+        settingsPrefs.edit().putBoolean(KEY_DIRECT_DIAL, enabled).apply()
+        _ui.update {
+            it.copy(
+                directDial = enabled,
+                callPermission = if (hasCallPermission()) PermissionState.GRANTED else PermissionState.NOT_REQUESTED
+            )
+        }
+        showHint(if (enabled) "直接拨号已开启" else "直接拨号已关闭")
+    }
+
+    // ---------------------------------------------------------------- 设置：电池
+
+    private fun togglePowerSaving() {
+        val next = !_ui.value.powerSaving
+        settingsPrefs.edit().putBoolean(KEY_POWER_SAVE, next).apply()
+        _ui.update { it.copy(powerSaving = next) }
+        showHint(if (next) "已开启省电模式" else "已关闭省电模式")
+    }
+
+    // ---------------------------------------------------------------- 文件管理（v1.2.0）
+
+    /**
+     * 根目录。
+     *
+     * 分区存储（Android 10 起）下共享存储的根目录只允许读媒体文件，
+     * `listFiles()` 常常直接返回 null；这时硬撑着显示「空文件夹」比看不到更糟。
+     * 所以先试共享存储，列不出来就退到应用专属外部目录——那里一定可读写，
+     * 用户存的东西在文件管理器和电脑 USB 里都能看到。
+     */
+    private val fileRoot: File by lazy {
+        val shared = Environment.getExternalStorageDirectory()
+        if (shared != null && shared.canRead() && shared.listFiles() != null) {
+            shared
+        } else {
+            getApplication<Application>().getExternalFilesDir(null)
+                ?: getApplication<Application>().filesDir
+        }
+    }
+
+    /** 从主菜单进文件管理：定位到根目录，光标回到第一项 */
+    private fun openFileManager() {
+        // 没有「所有文件访问」就只能看不能改，先带用户去打开，回来就能正常删除/新建/复制
+        val writable = PermissionManager.hasAllFilesAccess(getApplication())
+        _ui.update { it.copy(fileWritable = writable) }
+        if (!writable) {
+            showHint("开启「允许管理所有文件」后才能删除、新建、复制", HINT_LONG_MS)
+            PermissionManager.openAllFilesAccessSettings(getApplication())
+        }
+        loadFileDir(fileRoot.absolutePath, resetCursor = true)
+    }
+
+    /**
+     * 读一个目录并切过去。列举放在 IO 线程：目录里几千个文件时主线程会卡住按键。
+     * [resetCursor] 为 false 时保留光标位置（回前台重扫时用），越界则夹回范围内。
+     */
+    private fun loadFileDir(path: String, resetCursor: Boolean) {
+        if (path.isEmpty()) return
+        viewModelScope.launch {
+            val entries = withContext(Dispatchers.IO) { readDir(path) }
+            _ui.update {
+                it.copy(
+                    screen = Screen.FILE_MANAGER,
+                    filePath = path,
+                    fileEntries = entries,
+                    fileIndex = if (resetCursor) 0
+                    else it.fileIndex.coerceIn(0, (entries.size - 1).coerceAtLeast(0)),
+                    fileMenuOpen = false,
+                    fileDeleteArmed = false
+                )
+            }
+        }
+    }
+
+    /** 目录优先、同类按名字排序：文件管理器里「文件夹在前」是所有人的肌肉记忆 */
+    private fun readDir(path: String): List<FileEntry> = runCatching {
+        val files = File(path).listFiles() ?: return emptyList()
+        files.map {
+            FileEntry(
+                name = it.name,
+                path = it.absolutePath,
+                isDir = it.isDirectory,
+                sizeBytes = if (it.isDirectory) 0L else it.length(),
+                modifiedMs = it.lastModified()
+            )
+        }.sortedWith(compareByDescending<FileEntry> { it.isDir }.thenBy { it.name.lowercase() })
+    }.getOrDefault(emptyList())
+
+    /**
+     * 回上一级目录。
+     * 不允许爬出 [fileRoot]：越界之后读到的只会是空目录，退到一个「看起来什么都没有」的地方
+     * 会让人以为文件丢了。返回 false 表示已经在根目录，由调用方决定退回主菜单。
+     */
+    private fun fileParent(): Boolean {
+        val path = _ui.value.filePath
+        if (path.isEmpty()) return false
+        val parent = File(path).parentFile ?: return false
+        if (parent.absolutePath == path) return false
+        if (!parent.absolutePath.startsWith(fileRoot.absolutePath)) return false
+        loadFileDir(parent.absolutePath, resetCursor = true)
+        return true
+    }
+
+    private fun moveFile(step: Int) {
+        _ui.update {
+            if (it.fileEntries.isEmpty()) it
+            else it.copy(fileIndex = wrap(it.fileIndex + step, it.fileEntries.size))
+        }
+    }
+
+    /** 左软键：展开 / 收起选项菜单；收起时顺手把删除的「上膛」状态清掉 */
+    private fun toggleFileMenu() {
+        _ui.update {
+            if (it.fileMenuOpen) it.copy(fileMenuOpen = false, fileDeleteArmed = false)
+            else it.copy(fileMenuOpen = true, fileMenuIndex = 0, fileDeleteArmed = false)
+        }
+    }
+
+    private fun moveFileMenu(step: Int): Boolean {
+        val state = _ui.value
+        if (!state.fileMenuOpen) return false
+        _ui.update {
+            it.copy(fileMenuIndex = wrap(it.fileMenuIndex + step, FILE_MENU_COUNT), fileDeleteArmed = false)
+        }
+        return true
+    }
+
+    /** 菜单展开时确认键执行菜单项；返回 true 表示这一下被菜单吃掉了，不再打开文件 */
+    private fun confirmFileMenu(): Boolean {
+        val state = _ui.value
+        if (!state.fileMenuOpen) return false
+        when (state.fileMenuIndex) {
+            0 -> deleteSelectedFile()
+            1 -> createFolderHere()
+            2 -> copySelectedFile()
+            3 -> cutSelectedFile()
+            else -> pasteIntoCurrentDir()
+        }
+        return true
+    }
+
+    /** 确认键：目录就进去，文件就交给系统打开 */
+    private fun openSelectedFile() {
+        val state = _ui.value
+        val entry = state.fileEntries.getOrNull(state.fileIndex)
+        if (entry == null) {
+            showHint("这个文件夹是空的")
+            return
+        }
+        if (entry.isDir) {
+            loadFileDir(entry.path, resetCursor = true)
+            return
+        }
+        // 走 FileProvider：Android 7 起直接传 file:// 会被系统拦下（FileUriExposedException）
+        val app = getApplication<Application>()
+        val uri = runCatching {
+            FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", File(entry.path))
+        }.getOrNull()
+        if (uri == null) {
+            showHint("打不开：系统不允许把 ${entry.name} 交给其它应用", HINT_LONG_MS)
+            return
+        }
+        // 类型按后缀猜：猜不到用 */*，至少会列出所有能「打开」的应用
+        val mime = when (entry.name.substringAfterLast('.', "").lowercase()) {
+            "jpg", "jpeg", "png", "gif", "webp", "bmp" -> "image/*"
+            "mp4", "mkv", "3gp", "avi", "mov" -> "video/*"
+            "mp3", "m4a", "wav", "ogg", "flac", "aac" -> "audio/*"
+            "txt", "log", "md" -> "text/plain"
+            "pdf" -> "application/pdf"
+            "apk" -> "application/vnd.android.package-archive"
+            else -> "*/*"
+        }
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mime)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val opened = intent.resolveActivity(app.packageManager) != null &&
+            runCatching { app.startActivity(intent) }.isSuccess
+        if (!opened) {
+            showHint("打不开：本机没有能处理 ${fileExtension(entry.name)} 的应用", HINT_LONG_MS)
+        }
+    }
+
+    /**
+     * 删除：第一下只「上膛」并说清删的是什么，第二下才真删。
+     * 删除目录会连内容一起删，这一步必须让用户明确知道自己删的是整个文件夹。
+     */
+    private fun deleteSelectedFile() {
+        val state = _ui.value
+        val entry = state.fileEntries.getOrNull(state.fileIndex)
+        if (entry == null) {
+            _ui.update { it.copy(fileMenuOpen = false) }
+            showHint("没有选中的文件")
+            return
+        }
+        if (!state.fileDeleteArmed) {
+            _ui.update { it.copy(fileDeleteArmed = true) }
+            showHint(
+                if (entry.isDir) "再按一次删除文件夹「${entry.name}」及其中全部内容"
+                else "再按一次删除「${entry.name}」",
+                HINT_LONG_MS
+            )
+            return
+        }
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                val target = File(entry.path)
+                if (target.isDirectory) target.deleteRecursively() else target.delete()
+            }
+            _ui.update { it.copy(fileMenuOpen = false, fileDeleteArmed = false) }
+            if (deleted) {
+                showHint("已删除 ${entry.name}")
+                loadFileDir(_ui.value.filePath, resetCursor = false)
+            } else {
+                // 分区存储下共享目录里的文件常常是「看得见、删不掉」，如实说清而不是假装删了
+                showHint("删除失败：系统不允许改动这个位置", HINT_LONG_MS)
+            }
+        }
+    }
+
+    /** 新建文件夹：重名时自动加序号，不会出现「建了却看不见」 */
+    private fun createFolderHere() {
+        val dir = File(_ui.value.filePath)
+        viewModelScope.launch {
+            val created = withContext(Dispatchers.IO) {
+                var index = 0
+                var target = File(dir, "新建文件夹")
+                while (target.exists() && index < 99) {
+                    index++
+                    target = File(dir, "新建文件夹($index)")
+                }
+                target.mkdirs()
+            }
+            _ui.update { it.copy(fileMenuOpen = false) }
+            if (created) {
+                showHint("已新建文件夹")
+                loadFileDir(dir.absolutePath, resetCursor = false)
+            } else {
+                showHint("新建失败：系统不允许在这个位置写入", HINT_LONG_MS)
+            }
+        }
+    }
+
+    /** 复制：只记住路径，等用户切到目标目录再粘贴，中间不占内存也不复制内容 */
+    private fun copySelectedFile() {
+        val entry = _ui.value.fileEntries.getOrNull(_ui.value.fileIndex)
+        if (entry == null) {
+            _ui.update { it.copy(fileMenuOpen = false) }
+            showHint("没有选中的文件")
+            return
+        }
+        _ui.update {
+            it.copy(
+                fileCopiedPath = entry.path,
+                fileClipMode = FILE_CLIP_COPY,
+                fileMenuOpen = false
+            )
+        }
+        showHint("已复制「${entry.name}」，到目标目录选「粘贴」")
+    }
+
+    /**
+     * 剪切：记下源路径并标记为「搬移」，到目标目录选「粘贴」时走 renameTo，
+     * 成功后源文件就不在了。与复制共用同一个剪贴板槽位，二者互斥。
+     */
+    private fun cutSelectedFile() {
+        val entry = _ui.value.fileEntries.getOrNull(_ui.value.fileIndex)
+        if (entry == null) {
+            _ui.update { it.copy(fileMenuOpen = false) }
+            showHint("没有选中的文件")
+            return
+        }
+        _ui.update {
+            it.copy(
+                fileCopiedPath = entry.path,
+                fileClipMode = FILE_CLIP_CUT,
+                fileMenuOpen = false
+            )
+        }
+        showHint("已剪切「${entry.name}」，到目标目录选「粘贴」")
+    }
+
+    /** 粘贴：重名时加「(副本)」，不覆盖已有文件 */
+    private fun pasteIntoCurrentDir() {
+        val state = _ui.value
+        val source = state.fileCopiedPath
+        val cut = state.fileClipMode == FILE_CLIP_CUT
+        if (source.isEmpty()) {
+            _ui.update { it.copy(fileMenuOpen = false) }
+            showHint("剪贴板是空的，先「复制」或「剪切」一个文件")
+            return
+        }
+        val dir = File(state.filePath)
+        viewModelScope.launch {
+            val target = withContext(Dispatchers.IO) {
+                val src = File(source)
+                if (!src.exists()) return@withContext null
+                // 同一个目录里粘贴没有意义，原样返回让上层说一句「已经在这里了」
+                if (src.parentFile?.absolutePath == dir.absolutePath) return@withContext src
+                var index = 0
+                var dst = File(dir, src.name)
+                while (dst.exists() && index < 99) {
+                    index++
+                    val suffix = if (index == 1) "(副本)" else "(副本$index)"
+                    dst = File(dir, src.name + suffix)
+                }
+                if (cut) {
+                    if (moveTo(src, dst)) dst else null
+                } else {
+                    runCatching {
+                        if (src.isDirectory) src.copyRecursively(dst, overwrite = false)
+                        else src.copyTo(dst)
+                    }.getOrNull()?.let { dst }
+                }
+            }
+            _ui.update { it.copy(fileMenuOpen = false) }
+            if (target == null) {
+                // 没搬成，剪贴板留着，换个目录还能再试一次
+                showHint(
+                    if (cut) "剪切失败：没有权限搬动这个位置" else "粘贴失败：系统不允许写入这个位置",
+                    HINT_LONG_MS
+                )
+            } else if (target.path == source) {
+                // 同一个目录里粘贴：什么都不用做，也别把剪贴板清掉
+                showHint("「${target.name}」已经在这个目录里了")
+            } else {
+                // 粘贴成了才清剪贴板：剪切再粘第二次本来也没有源了，复制留着容易误粘两遍
+                _ui.update { it.copy(fileCopiedPath = "", fileClipMode = FILE_CLIP_COPY) }
+                showHint(if (cut) "已移动${target.name}" else "已粘贴${target.name}")
+                loadFileDir(dir.absolutePath, resetCursor = false)
+            }
+        }
+    }
+
+    /**
+     * 搬动文件/目录：先试 renameTo（同分区是原子操作，瞬间完成、不占双份空间）。
+     * 跨分区（比如内部存储搬到 SD 卡）rename 一定失败，退回「复制一份 + 删掉源」，
+     * 中途失败就把半截目标清掉，不留垃圾。
+     */
+    private fun moveTo(src: File, dst: File): Boolean {
+        if (src.renameTo(dst)) return true
+        val copied = runCatching {
+            if (src.isDirectory) src.copyRecursively(dst, overwrite = false) else src.copyTo(dst)
+        }.isSuccess
+        if (!copied) {
+            runCatching { dst.deleteRecursively() }
+            return false
+        }
+        runCatching { src.deleteRecursively() }
+        return true
+    }
+
+    /** 文件后缀，只用于「打不开」时的那一句提示 */
+    private fun fileExtension(name: String): String {
+        val dot = name.lastIndexOf('.')
+        return if (dot in 0 until name.length - 1) name.substring(dot + 1) else "这类文件"
+    }
+
+    // ---------------------------------------------------------------- 存储
+
+    private fun activateStorageRow(index: Int) {
+        when (index) {
+            5 -> clearCallLogs()
+            6 -> clearMediaCache()
+            // 前五行只用于查看，确认键不执行动作
+            else -> Unit
+        }
+    }
+
+    /** 真实删除 cacheDir 里的内容，然后把容量重新读一遍 */
+    private fun clearMediaCache() {
+        viewModelScope.launch {
+            val freed = withContext(Dispatchers.IO) {
+                SystemIntents.clearCache(getApplication())
+            }
+            refreshStorage()
+            showHint(
+                if (freed > 0L) "已清理缓存 ${formatBytes(freed)}" else "缓存已经是空的"
+            )
+        }
+    }
+
+    private fun formatBytes(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576f)
+        bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024f)
+        else -> "$bytes B"
+    }
+
+    private fun clearCallLogs() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.clear() }
+            _ui.update { it.copy(callLogs = emptyList(), callLogIndex = 0) }
+            showHint("已清空通话记录")
+        }
+    }
+
+    // ---------------------------------------------------------------- 拨号
+
+    /** 当前界面可直接拨出的号码；绿键与拨号逻辑共用同一判断 */
+    private fun currentDialNumber(): String {
+        val state = _ui.value
+        return when (state.screen) {
+            Screen.DIAL -> state.dialNumber
+            Screen.CONTACT_DETAIL -> selectedContactNumber().orEmpty()
+            Screen.CALL_LOG -> state.callLogs.getOrNull(state.callLogIndex)?.number.orEmpty()
+            else -> ""
+        }.trim()
+    }
+
+    /**
+     * 绿色拨号键（全局）：当前界面有号码就直接拨出，没有就进拨号盘等待输入。
+     * 屏幕软键与物理 KEYCODE_CALL 都走这里，行为始终一致。
+     */
+    fun onGreenKey() {
+        if (currentDialNumber().isNotEmpty()) {
+            onDial()
+            return
+        }
+        t9.reset()
+        clearPinyin()
+        _ui.update { it.copy(screen = Screen.DIAL, dialNumber = "") }
+    }
+
+    /**
+     * 输入类界面：这些界面里「右软键=退格、红键=退出输入状态」。
+     * 搜索框也算输入界面——它有正在输入的查询串，红键退出的应当是输入状态而不是整个列表。
+     */
+    private fun isTextEntryScreen(screen: Screen): Boolean = when (screen) {
+        Screen.CONTACT_EDIT, Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT,
+        Screen.CONTACTS, Screen.APP_LIST, Screen.MUSIC_LIST -> true
+        else -> false
+    }
+
+    /**
+     * 「工具」下面一层的页面。这些页面按红键应该退回工具菜单（不是回主页），
+     * 与右软键、系统返回键的退出一致。记事本编辑页不在这里：它还要再上一级回到记事本列表，
+     * 走的是 [isTextEntryScreen] 那条「先落字、再退一级」的路。
+     */
+    private fun isToolSubScreen(screen: Screen): Boolean = when (screen) {
+        Screen.CALCULATOR, Screen.NOTE_LIST, Screen.STOPWATCH,
+        Screen.WORLD_CLOCK, Screen.UNIT_CONVERTER, Screen.ALARM, Screen.CALENDAR -> true
+        else -> false
+    }
+
+    /**
+     * 红键退出输入状态前，先把还没选字的拼音落进文本。
+     * 不这么做的话，用户打了一半拼音就按红键退出，回到上一级再进来，那个字就凭空消失了。
+     */
+    private fun commitPendingInput() {
+        val state = _ui.value
+        if (state.pinyinDigits.isEmpty()) return
+        if (state.candidates.isEmpty()) {
+            clearPinyin()
+            return
+        }
+        when (state.screen) {
+            Screen.CONTACT_EDIT -> if (state.editingContactField == 0) commitToContactName()
+            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT -> commitCandidate()
+            else -> clearPinyin()
+        }
+    }
+
+    /**
+     * 红色挂断键短按（回归 v1.1.0 语义，三档）：
+     * - 主页：打开系统最近任务（后台），需要无障碍服务；没开启就给一句提示，不假装成功；
+     * - 输入界面：退出输入状态，返回上一级，**已输入的内容一个字都不删**；
+     * - 其它界面：直接回主页。
+     * 右软键与红键因此各管一件事：删字归右软键，退出归红键。
+     */
+    fun onRedKey() {
+        val state = _ui.value
+
+        if (state.screen == Screen.STANDBY) {
+            if (SageAccessibilityService.openRecents()) return
+            showHint("在「设置-无障碍服务」开启后，红键可打开后台", HINT_LONG_MS)
+            return
+        }
+
+        // 选项菜单展开时，红键先收起菜单，这一次不算退出
+        if (state.screen == Screen.CONTACTS && state.contactMenuOpen) {
+            _ui.update { it.copy(contactMenuOpen = false) }
+            return
+        }
+        if (state.screen == Screen.FILE_MANAGER && state.fileMenuOpen) {
+            _ui.update { it.copy(fileMenuOpen = false, fileDeleteArmed = false) }
+            return
+        }
+
+        if (isTextEntryScreen(state.screen)) {
+            // 先把拼音缓冲落进正文再退，已输入的字一个都不丢
+            commitPendingInput()
+            back()
+            return
+        }
+
+        // 工具类的子页面（计算器、记事本、秒表、世界时钟、单位换算、闹钟、日历）：
+        // 红键退回工具菜单，而不是一路跳回主页 —— 按一下退一步，跟右软键走同一条路径，
+        // 两个键不会给出两种结果。日历用 back() 还能自动区分入口：从待机左键进来的回待机。
+        if (isToolSubScreen(state.screen)) {
+            back()
+            return
+        }
+
+        goHome()
+    }
+
+    /** 回主页（待机）：清掉输入缓冲，避免下次进来还残留半串数字 */
+    private fun goHome() {
+        t9.reset()
+        clearPinyin()
+        _ui.update { it.copy(screen = Screen.STANDBY, dialNumber = "") }
+    }
+
+    fun onDial() {
+        val state = _ui.value
+        val number = currentDialNumber()
+        if (number.isEmpty()) {
+            showHint("请先输入号码")
+            return
+        }
+        if (!state.directDial) {
+            executeDial(number, directCall = false)
+            return
+        }
+        if (hasCallPermission()) {
+            _ui.update { it.copy(callPermission = PermissionState.GRANTED) }
+            executeDial(number, directCall = true)
+            return
+        }
+        // 未授权：记下号码，等 Activity 的权限结果回来再决定直拨还是回退
+        pendingCallNumber = number
+        _ui.update {
+            it.copy(
+                callPermission = PermissionState.NOT_REQUESTED,
+                callPermissionTick = it.callPermissionTick + 1
+            )
+        }
+    }
+
+    fun onCallPermissionResult(granted: Boolean) {
+        val number = pendingCallNumber
+        pendingCallNumber = null
+        _ui.update {
+            it.copy(
+                callPermission = if (granted) PermissionState.GRANTED else PermissionState.DENIED,
+                callPermissionTick = 0
+            )
+        }
+        if (number != null) executeDial(number, directCall = granted)
+    }
+
+    private fun executeDial(number: String, directCall: Boolean) {
+        val result = SystemIntents.placeCall(getApplication(), number, directCall)
+        if (!result.launched) {
+            // 精简 ROM 上可能一个拨号应用都没有，说清楚原因比干说「无法拨号」有用
+            showHint("本机没有可用的拨号应用", HINT_LONG_MS)
+            return
+        }
+        showHint(if (result.fellBackToDialer) "未授权，已打开拨号盘" else "已发起拨号")
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                repository.add(CallRecord(number, System.currentTimeMillis(), CALL_TYPE_DIALED))
+            }
+            _ui.update { it.copy(callLogs = updated, callLogIndex = 0) }
+        }
+    }
+
+    private fun hasCallPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+
+    // ---------------------------------------------------------------- 宿主回调
+
+    /** 从系统设置页返回时权限可能已变更，回到前台再核对一次 */
+    fun onHostResume() {
+        val contactsGranted = ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        val state = _ui.value
+        if (contactsGranted && state.permission != PermissionState.GRANTED) {
+            _ui.update { it.copy(permission = PermissionState.GRANTED) }
+            if (state.screen == Screen.CONTACTS) loadContacts()
+        }
+        if (hasCallPermission() && state.callPermission != PermissionState.GRANTED) {
+            _ui.update { it.copy(callPermission = PermissionState.GRANTED) }
+        }
+        // 用户可能刚从系统设置里开关了 Wi-Fi/蓝牙，回来时按当前界面刷新一次
+        // 状态栏也一起刷：从系统面板回来时电量、信号、静音状态都可能已经变了
+        refreshStatusBar()
+        // 无障碍授权同样是在系统设置里改的，回到前台必须重读，否则设置页永远显示「未开启」
+        refreshAccessibilityState()
+        when (state.screen) {
+            Screen.SETTINGS_NETWORK -> refreshNetwork()
+            Screen.STORAGE -> refreshStorage()
+            Screen.SETTINGS_BATTERY -> refreshBattery()
+            // 从飞行模式 / Wi-Fi / 蓝牙面板回来，九个开关都得按新状态重画
+            Screen.CONTROL_CENTER -> refreshControlStates()
+            // 停在文件管理时重扫当前目录：别的应用可能刚往这个目录里放了文件，
+            // 顺带重查「所有文件访问」——用户刚从系统设置授权回来，界面要立刻从只读变成可写
+            Screen.FILE_MANAGER -> {
+                _ui.update {
+                    it.copy(fileWritable = PermissionManager.hasAllFilesAccess(getApplication()))
+                }
+                loadFileDir(_ui.value.filePath, resetCursor = false)
+            }
+            else -> Unit
+        }
+        // 通知使用权也是同样的道理：用户从授权页返回后，界面要立刻从「需开启」切到列表
+        val notifAccess = SystemToggles.isNotificationAccessEnabled(getApplication())
+        if (notifAccess != state.notifEnabled) {
+            _ui.update { it.copy(notifEnabled = notifAccess) }
+        }
+        // 授权被收回时把内存里的通知一起清掉：既避免待机行还写着「有 N 条通知」，
+        // 也不让已读不到的通知内容继续留在进程里
+        if (!notifAccess && state.notifications.isNotEmpty()) {
+            NotificationStore.clear()
+        }
+    }
+
+    private fun showHint(text: String, durationMs: Long = HINT_MS) {
+        hintJob?.cancel()
+        _ui.update { it.copy(hint = text) }
+        hintJob = viewModelScope.launch {
+            delay(durationMs)
+            _ui.update { it.copy(hint = null) }
+        }
+    }
+
+    // ---------------------------------------------------------------- 语音播报（TTS）
+
+    /**
+     * 全局唯一的播报入口。
+     * 开关关着、引擎没就绪时 [TTSManager.speak] 自己会丢弃，这里不做二次判断，
+     * 免得「开关判断」散落到十几个调用点、漏掉一处就变成关不掉。
+     */
+    private fun speak(text: String) = TTSManager.speak(text)
+
+    /**
+     * 整点报时：每 20 秒看一次墙钟，跨过整点且应用在前台时念一句「现在时间 X 点整」。
+     *
+     * 不用 AlarmManager：那是给「应用已经退出也要响」的场景准备的，需要精确闹钟权限，
+     * 而这里明确定义为「App 在前台时」，一个便宜的轮询足够，也不会在半夜把老人吵醒。
+     */
+    private fun startHourlyChime() {
+        viewModelScope.launch {
+            while (true) {
+                delay(HOUR_CHIME_STEP_MS)
+                if (!_ui.value.ttsEnabled || !foreground) continue
+                val now = Calendar.getInstance()
+                val hour = now.get(Calendar.HOUR_OF_DAY)
+                if (lastChimeHour == -1) {
+                    // 刚启动：只记下当前小时，不补报已经过去的那个整点
+                    lastChimeHour = hour
+                    continue
+                }
+                if (hour == lastChimeHour) continue
+                // 整点后 5 分钟内才出声：进程刚被系统放回来时不要补一句半小时前的时间
+                if (now.get(Calendar.MINUTE) < 5) {
+                    lastChimeHour = hour
+                    speak("现在时间 $hour 点整")
+                }
+            }
+        }
+    }
+
+    /** 设置里的语音播报开关：落盘 + 立刻初始化/释放引擎，并在设置页给一句反馈 */
+    private fun toggleTts() {
+        val next = !_ui.value.ttsEnabled
+        PermissionManager.setTtsEnabled(getApplication(), next)
+        TTSManager.setEnabled(getApplication(), next)
+        _ui.update { it.copy(ttsEnabled = next) }
+        if (next) {
+            speak("语音播报已开启")
+            showHint(
+                when (TTSManager.state) {
+                    TTSManager.State.UNAVAILABLE -> "本机没有可用的语音引擎"
+                    else -> "语音播报已开启"
+                },
+                HINT_LONG_MS
+            )
+        } else {
+            showHint("语音播报已关闭")
+        }
+    }
+
+    private fun moveTts(step: Int) {
+        _ui.update { it.copy(ttsIndex = wrap(it.ttsIndex + step, TTS_ROW_COUNT)) }
+    }
+
+    /**
+     * 退出应用时把手电筒关掉。
+     * 闪光灯是硬件状态，不随界面消失，忘了关会一直亮着耗电。
+     */
+    override fun onCleared() {
+        if (_ui.value.torchOn) {
+            SystemToggles.setTorch(getApplication(), false)
+        }
+        // 音乐故意不释放：界面退出后还要继续放，这是「后台播放」的定义；
+        // 真要停由通知栏或控制中心来停，或系统回收服务时自动收尾
+        // 录音机则必须交还：麦克风被占着，别的应用和来电都用不了
+        audioRecorder?.cancel()
+        releaseRecordingPlayer()
+        super.onCleared()
+    }
+
+    // ================================================================ 第二批：通讯录 / 短信 / 应用 / 通知
+
+    // ---------------------------------------------------------------- 本地联系人（Room）
+
+    /** 把本地联系人与系统联系人合并：本地在前、系统在后，各自带上 T9 索引 */
+    private fun mergedContacts(locals: List<com.sage.keyphone.data.LocalContact>, system: List<ContactEntry>): List<ContactEntry> {
+        val localEntries = locals.map {
+            ContactEntry(
+                name = it.name,
+                number = it.number,
+                searchDigits = ContactFilter.buildIndex(it.name)
+            )
+        }
+        return localEntries + system
+    }
+
+    /** 重新加载系统联系人并把本地联系人并进去（权限结果、本地数据变更后调用） */
+    private fun reloadMergedContacts() {
+        viewModelScope.launch {
+            val system = withContext(Dispatchers.IO) { queryContacts() }
+            val locals = _ui.value.localContacts
+            _ui.update {
+                it.copy(
+                    contacts = mergedContacts(locals, system),
+                    contactsLoading = false,
+                    contactIndex = 0
+                )
+            }
+        }
+    }
+
+    private val contactMenuLabels = listOf("添加联系人", "编辑联系人", "删除联系人")
+
+    fun toggleContactMenu() {
+        val state = _ui.value
+        if (state.screen != Screen.CONTACTS) return
+        if (state.permission == PermissionState.DENIED) {
+            SystemIntents.openAppSettings(getApplication())
+            return
+        }
+        _ui.update { it.copy(contactMenuOpen = !it.contactMenuOpen, contactMenuIndex = 0) }
+    }
+
+    /** 菜单打开时，上下键在选项间移动 */
+    private fun moveContactMenu(step: Int): Boolean {
+        if (!_ui.value.contactMenuOpen || _ui.value.screen != Screen.CONTACTS) return false
+        _ui.update { it.copy(contactMenuIndex = wrap(it.contactMenuIndex + step, contactMenuLabels.size)) }
+        return true
+    }
+
+    /** 选项菜单里的确认：执行添加/编辑/删除 */
+    private fun confirmContactMenu(): Boolean {
+        if (!_ui.value.contactMenuOpen || _ui.value.screen != Screen.CONTACTS) return false
+        val index = _ui.value.contactMenuIndex
+        _ui.update { it.copy(contactMenuOpen = false) }
+        when (index) {
+            0 -> startAddContact()
+            1 -> startEditContact()
+            2 -> deleteSelectedContact()
+        }
+        return true
+    }
+
+    private fun startAddContact() {
+        t9.reset()
+        clearPinyin()
+        _ui.update {
+            it.copy(
+                screen = Screen.CONTACT_EDIT,
+                editingContactId = 0L,
+                editingContactName = "",
+                editingContactNumber = "",
+                editingContactField = 0
+            )
+        }
+    }
+
+    private fun startEditContact() {
+        val state = _ui.value
+        val contact = state.visibleContacts.getOrNull(state.contactIndex)
+        if (contact == null) {
+            showHint("没有选中的联系人")
+            return
+        }
+        // 只有本地联系人能编辑；系统联系人只读
+        val local = state.localContacts.firstOrNull {
+            it.number == contact.number && it.name == contact.name
+        }
+        if (local == null) {
+            showHint("系统联系人不可编辑", HINT_LONG_MS)
+            return
+        }
+        t9.reset()
+        clearPinyin()
+        _ui.update {
+            it.copy(
+                screen = Screen.CONTACT_EDIT,
+                editingContactId = local.id,
+                editingContactName = local.name,
+                editingContactNumber = local.number,
+                editingContactField = 0
+            )
+        }
+    }
+
+    private fun deleteSelectedContact() {
+        val state = _ui.value
+        val contact = state.visibleContacts.getOrNull(state.contactIndex)
+        if (contact == null) {
+            showHint("没有选中的联系人")
+            return
+        }
+        val local = state.localContacts.firstOrNull {
+            it.number == contact.number && it.name == contact.name
+        }
+        if (local == null) {
+            showHint("系统联系人不可删除", HINT_LONG_MS)
+            return
+        }
+        // 删除是不可逆的，第一次先要一次确认，4 秒内不再按就自动取消
+        if (!contactDeleteArmed) {
+            contactDeleteArmed = true
+            showHint("再按一次删除 ${local.name}", DELETE_ARM_MS)
+            deleteArmJob?.cancel()
+            deleteArmJob = viewModelScope.launch {
+                delay(DELETE_ARM_MS)
+                contactDeleteArmed = false
+            }
+            return
+        }
+        contactDeleteArmed = false
+        deleteArmJob?.cancel()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { localContacts.delete(local) }
+            showHint("已删除联系人")
+            reloadMergedContacts()
+        }
+    }
+
+    /** 保存编辑中的联系人（新增或更新） */
+    private fun saveEditingContact() {
+        val state = _ui.value
+        val name = state.editingContactName.trim()
+        val number = state.editingContactNumber.trim()
+        if (name.isEmpty()) {
+            // 校验不过就顺手把光标挪到缺的那一栏，不然用户还得自己按 OK 找
+            _ui.update { it.copy(editingContactField = 0) }
+            showHint("姓名为空，请输入姓名", HINT_LONG_MS)
+            return
+        }
+        if (number.isEmpty()) {
+            _ui.update { it.copy(editingContactField = 1) }
+            showHint("号码为空，请输入号码", HINT_LONG_MS)
+            return
+        }
+        // 还有没选完的拼音就先落进姓名，别存成一个半截的字；落完要重新读一次
+        if (_ui.value.pinyinDigits.isNotEmpty() && _ui.value.candidates.isNotEmpty()) {
+            commitToContactName()
+        }
+        val finalName = _ui.value.editingContactName.trim()
+        val finalNumber = _ui.value.editingContactNumber.trim()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                if (state.editingContactId == 0L) {
+                    localContacts.add(finalName, finalNumber)
+                } else {
+                    localContacts.update(
+                        com.sage.keyphone.data.LocalContact(
+                            id = state.editingContactId,
+                            name = finalName,
+                            number = finalNumber
+                        )
+                    )
+                }
+            }
+            showHint("已保存")
+            _ui.update { it.copy(screen = Screen.CONTACTS) }
+            reloadMergedContacts()
+        }
+    }
+
+    /** 联系人编辑页：上下键 / OK 键切换姓名、号码字段 */
+    private fun shiftContactEditField() {
+        _ui.update { it.copy(editingContactField = if (it.editingContactField == 0) 1 else 0) }
+    }
+
+    /** 编辑页右软键「删除」：先退拼音缓冲，再按当前字段退一格 */
+    private fun backspaceContactEdit() {
+        val state = _ui.value
+        if (state.pinyinDigits.isNotEmpty()) {
+            _ui.update { it.copy(pinyinDigits = it.pinyinDigits.dropLast(1), candidateIndex = 0) }
+            refreshCandidates()
+            return
+        }
+        _ui.update {
+            if (it.editingContactField == 1) {
+                it.copy(editingContactNumber = it.editingContactNumber.dropLast(1))
+            } else {
+                it.copy(editingContactName = it.editingContactName.dropLast(1))
+            }
+        }
+    }
+
+    /**
+     * 联系人编辑页输入：
+     * 号码栏只收数字；姓名栏走拼音缓冲（2–9 攒音、1 选字、0 空格）。
+     * 姓名固定用拼音，不做字母多击——两套输入混在一个字段里只会让人更糊涂。
+     */
+    private fun typeContactEdit(key: Char) {
+        val state = _ui.value
+        if (state.editingContactField == 1) {
+            if (key.isDigit() && state.editingContactNumber.length < MAX_DIAL_LENGTH) {
+                _ui.update { it.copy(editingContactNumber = it.editingContactNumber + key) }
+            }
+            return
+        }
+        when {
+            key == '1' -> commitToContactName()
+            key == '0' -> _ui.update { it.copy(editingContactName = it.editingContactName + " ") }
+            key in '2'..'9' -> {
+                if (state.pinyinDigits.length < T9Pinyin.MAX_DIGITS) {
+                    _ui.update { it.copy(pinyinDigits = it.pinyinDigits + key) }
+                    refreshCandidates()
+                }
+            }
+            key == '*' -> showHint("姓名按拼音输入，1 选字")
+        }
+    }
+
+    private fun commitToContactName() {
+        val state = _ui.value
+        val candidate = state.candidates.getOrNull(state.candidateIndex)
+        if (candidate == null) {
+            if (state.pinyinDigits.isNotEmpty()) showHint("没有候选字，按删除键改拼音")
+            return
+        }
+        _ui.update {
+            it.copy(
+                editingContactName = it.editingContactName + candidate,
+                pinyinDigits = "",
+                candidates = emptyList(),
+                candidateIndex = 0,
+                pinyinSyllables = emptyList()
+            )
+        }
+    }
+
+    /** 详情页左软键：带号码进入写短信 */
+    private fun composeSmsToContact() {
+        val state = _ui.value
+        val contact = state.selectedContact
+        if (contact == null) {
+            showHint("没有选中的联系人")
+            return
+        }
+        openComposerWithRecipient(contact.number)
+    }
+
+    private fun openComposerWithRecipient(recipient: String) {
+        t9.reset()
+        clearPinyin()
+        _ui.update {
+            it.copy(
+                screen = Screen.MESSAGE_COMPOSER,
+                messageText = "",
+                smsRecipient = recipient,
+                smsRecipientFocused = recipient.isEmpty(),
+                pinyinMode = true,
+                upperCase = false,
+                dialMatchedName = ""
+            )
+        }
+        // 预填的号码也反查一次姓名，写短信页顶部就能看到「联系人：张三」
+        if (recipient.isNotEmpty()) refreshDialMatchedName(recipient)
+    }
+
+    // ---------------------------------------------------------------- 号码实时反查姓名
+
+    /**
+     * 输入号码变化时反查姓名。
+     *
+     * 只在内存里匹配 [UiState.contacts]（系统联系人在进界面时一次性读出、本地联系人由 Room Flow 推送），
+     * 绝不在这里查库或查 ContactsContract —— 每按一个数字就发两次查询，输入 11 位会把主线程拖死。
+     * 查不到就保持空，不让用户感到卡顿。
+     */
+    private fun refreshDialMatchedName(number: String) {
+        val digits = number.filter { it.isDigit() }
+        if (digits.length < 3) {
+            if (_ui.value.dialMatchedName.isNotEmpty()) _ui.update { it.copy(dialMatchedName = "") }
+            return
+        }
+        val hit = _ui.value.contacts.firstOrNull { contact ->
+            val n = contact.number.filter { it.isDigit() }
+            n.isNotEmpty() && (n.endsWith(digits) || digits.endsWith(n) || n.contains(digits))
+        }
+        val name = hit?.name.orEmpty()
+        if (name != _ui.value.dialMatchedName) _ui.update { it.copy(dialMatchedName = name) }
+    }
+
+    /**
+     * 拨号盘/写短信页可能在没进过通讯录时就用，这里把系统联系人补一次（只在首次、后台、一次）。
+     * 之后所有反查都走内存，数据库变动只更新本地那部分（Room Flow 已负责）。
+     */
+    private var contactsPrefetched = false
+    private fun prefetchContactsIfNeeded() {
+        if (contactsPrefetched || _ui.value.contacts.isNotEmpty()) return
+        contactsPrefetched = true
+        viewModelScope.launch {
+            val system = withContext(Dispatchers.IO) { queryContacts() }
+            if (system.isEmpty()) return@launch
+            _ui.update { state ->
+                // 本地那份以 Room 的 localContacts 为准，系统部分用刚读出来的一次性结果
+                state.copy(contacts = mergedContacts(state.localContacts, system))
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 我的应用（PackageManager）
+
+    private fun loadInstalledApps() {
+        _ui.update { it.copy(appListLoading = true, screen = Screen.APP_LIST, appIndex = 0, appQuery = "") }
+        viewModelScope.launch {
+            val apps = withContext(Dispatchers.IO) {
+                val pm = getApplication<Application>().packageManager
+                val self = getApplication<Application>().packageName
+                pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                    .filter { app ->
+                        app.packageName != self &&
+                            (app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0) &&
+                            (app.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0) &&
+                            runCatching { pm.getLaunchIntentForPackage(app.packageName) != null }.getOrDefault(false)
+                    }
+                    .map { app ->
+                        val label = runCatching { pm.getApplicationLabel(app).toString() }
+                            .getOrDefault(app.packageName)
+                        AppInfo(label, app.packageName, buildAppSearchIndex(label, app.packageName))
+                    }
+                    .sortedBy { it.label }
+            }
+            _ui.update { it.copy(appList = apps, appListLoading = false) }
+        }
+    }
+
+    /** 应用名的 T9 索引：中文走拼音数字，英文名按字母映射，再拼上包名 */
+    private fun buildAppSearchIndex(label: String, packageName: String): String {
+        val nameDigits = ContactFilter.buildIndex(label)
+        val pkgDigits = ContactFilter.digitsOf(packageName)
+        return "$nameDigits|$pkgDigits"
+    }
+
+    private fun appendAppQuery(digit: Char) {
+        _ui.update { state ->
+            state.copy(appQuery = state.appQuery + digit, appIndex = 0)
+        }
+    }
+
+    private fun moveApp(step: Int) {
+        _ui.update {
+            val size = it.visibleAppList.size
+            if (size == 0) it else it.copy(appIndex = wrap(it.appIndex + step, size))
+        }
+    }
+
+    private fun clearAppQuery() {
+        _ui.update { it.copy(appQuery = "", appIndex = 0) }
+    }
+
+    /** 我的应用搜索：右软键逐字退格 */
+    private fun backspaceAppQuery() {
+        _ui.update { it.copy(appQuery = it.appQuery.dropLast(1), appIndex = 0) }
+    }
+
+    private fun launchSelectedApp() {
+        val state = _ui.value
+        val app = state.visibleAppList.getOrNull(state.appIndex)
+        if (app == null) {
+            showHint("没有匹配的应用")
+            return
+        }
+        when (SystemIntents.openApp(getApplication(), app.packageName)) {
+            SystemIntents.AppOpenResult.OPENED -> showHint("已打开 ${app.label}")
+            SystemIntents.AppOpenResult.NOT_INSTALLED -> showHint("应用已卸载")
+            SystemIntents.AppOpenResult.FAILED -> showHint("无法打开该应用")
+        }
+    }
+
+    // ---------------------------------------------------------------- 发短信（ACTION_SENDTO）
+
+    /** 唤醒系统短信应用并预填号码与正文；不申请 SEND_SMS，也不在本应用内真正发出 */
+    private fun sendSmsViaSystem() {
+        val state = _ui.value
+        val recipient = state.smsRecipient.trim()
+        val body = state.messageText
+        if (recipient.isEmpty()) {
+            showHint("请先填写收件人号码")
+            _ui.update { it.copy(smsRecipientFocused = true) }
+            return
+        }
+        if (body.isEmpty()) {
+            showHint("请输入短信内容")
+            _ui.update { it.copy(smsRecipientFocused = false) }
+            return
+        }
+        // fromParts 会替号码做编码：带 +86、空格、括号的号码也不会把 URI 拼坏
+        val uri = Uri.fromParts("smsto", recipient, null)
+        val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
+            putExtra("sms_body", body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            getApplication<Application>().startActivity(intent)
+            showHint("已交给系统短信应用", HINT_LONG_MS)
+        } catch (e: android.content.ActivityNotFoundException) {
+            showHint("本机没有短信应用", HINT_LONG_MS)
+        }
+    }
+
+    /** 写短信页：长按 OK 在收件人 / 正文之间切换焦点 */
+    private fun toggleSmsRecipientFocus() {
+        if (_ui.value.screen != Screen.MESSAGE_COMPOSER) return
+        _ui.update { it.copy(smsRecipientFocused = !it.smsRecipientFocused) }
+    }
+
+    /** 收件人栏退一格；正文退格沿用 deleteDraftChar */
+    private fun recipientBackspace() {
+        _ui.update { it.copy(smsRecipient = it.smsRecipient.dropLast(1)) }
+        refreshDialMatchedName(_ui.value.smsRecipient)
+    }
+
+    // ---------------------------------------------------------------- 通知
+
+    /** init 里一次性读出来的快照，避免在构造期多次改状态 */
+    private data class LoadedSnapshot(
+        val sound: Boolean,
+        val vibrate: Boolean,
+        val directDial: Boolean,
+        val uiScale: UiScale,
+        val profile: SceneProfile,
+        val brightness: Int,
+        val timeoutIndex: Int,
+        val powerSaving: Boolean,
+        val ringtoneCall: Int,
+        val ringtoneSms: Int,
+        val sentMessageCount: Int,
+        val ttsEnabled: Boolean,
+        val menuGridView: Boolean,
+        val callLogs: List<CallRecord>
+    )
+
+    private companion object {
+        const val KEY_SOUND = "key_sound"
+        const val KEY_VIBRATE = "key_vibrate"
+        const val KEY_DIRECT_DIAL = "direct_dial"
+        const val KEY_UI_SCALE = "ui_scale"
+        const val KEY_PROFILE = "scene_profile"
+        const val KEY_BRIGHTNESS = "brightness"
+        const val KEY_TIMEOUT = "screen_timeout"
+        const val KEY_POWER_SAVE = "power_saving"
+        const val KEY_RING_CALL = "ringtone_call"
+        const val KEY_RING_SMS = "ringtone_sms"
+        const val KEY_SENT_COUNT = "sent_message_count"
+        const val KEY_WALLPAPER = "wallpaper_uri"
+        /** v1.2.0：主菜单视图模式（大图标网格 / 列表） */
+        /** v1.2.0：语音播报总开关（与引导页共用 PermissionManager.KEY_TTS_ENABLED 的同一个值） */
+        const val KEY_TTS = "tts_enabled"
+        const val KEY_MENU_GRID = "menu_grid_view"
+        const val HINT_MS = 1600L
+        /** 需要用户读完的提示：权限缺失、功能不可用这类，留长一点 */
+        const val HINT_LONG_MS = 2600L
+        /** 清空通知后等系统落地再回读的时间：太短会误报「没清掉」 */
+        const val CLEAR_VERIFY_MS = 800L
+        /** 状态栏心跳间隔：电量与信号变化都很慢，15 秒足够，也不会明显费电 */
+        const val STATUS_REFRESH_MS = 15_000L
+        const val SENT_HINT_MS = 2000L
+        /** 删除录音的二次确认窗口：太短老人按不过来，太长又容易误删 */
+        const val DELETE_ARM_MS = 4000L
+        const val CONVERTER_MAX_LENGTH = 10
+        const val WORLD_CITY_COUNT = 4
+        /** 整点报时的检查间隔：20 秒足够卡进整点后那一分钟，也不费电 */
+        const val HOUR_CHIME_STEP_MS = 20_000L
+    }
+}

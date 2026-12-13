@@ -1,0 +1,178 @@
+# SAGE 按键机
+
+把一部 Android 手机变成一台**按键机**：屏幕、数字键盘、软键与实体按键全部重画，方向键 + 软键 + T9 九宫格输入，
+并接入系统能力（默认桌面、最近任务、通知栏、语音播报、真实文件管理）。
+
+面向「老人机 / 备用机 / 极简主义」场景。所有状态与数据优先取自本机真实能力，**不采集、不上传任何个人数据**。
+
+- 应用名称：SAGE 按键机
+- 包名 / applicationId：`com.sage.keyphone`
+- 当前版本：**v1.0.0**（versionCode 100）
+- 最低版本：Android 7.0（API 24），目标版本：Android 14（API 34）
+
+| 待机 | 主菜单 · 大图标 | 主菜单 · 列表 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/01-standby.png" width="230"> | <img src="docs/screenshots/02-menu-grid.png" width="230"> | <img src="docs/screenshots/03-menu-list.png" width="230"> |
+| **文件管理 · 选项菜单** | **计算器** | **设置** |
+| <img src="docs/screenshots/04-file-manager.png" width="230"> | <img src="docs/screenshots/05-calculator.png" width="230"> | <img src="docs/screenshots/06-settings.png" width="230"> |
+
+---
+
+## 一、按键语义
+
+这是本项目最容易被改错的地方：**每个键在不同界面的含义必须固定**，否则老人会陷入「按了没反应」或「按了跳走」。
+
+| 位置 | 红色挂断键 | 右软键 |
+| --- | --- | --- |
+| 主页 | 短按开系统最近任务（需无障碍）／长按退出应用 | 通讯录 |
+| 输入界面（联系人、写短信、记事本、搜索框、拨号盘） | 退出输入并返回上一级，**内容保留** | **退格**（长按清空） |
+| 工具子页面（计算器、记事本、秒表、世界时钟、单位换算、闹钟、日历） | 退回工具菜单 | 返回上一级 |
+| 其它界面 | 直接回主页 | 返回上一级 |
+
+- 主页 **下方向键 / 左软键「通知」** → 下拉系统通知栏（无障碍服务的 `GLOBAL_ACTION_NOTIFICATIONS`）
+- 主页 **右方向键** → 打开「我的应用」；**绿键** → 有号码即拨，无号码进拨号盘
+- 屏幕上的软键标签与物理键行为严格一致：标签写什么，按下就是什么
+
+## 二、核心功能
+
+- **主菜单**：九项（信息、通讯录、通话记录、工具、游戏、多媒体、设置、文件管理、我的应用）。
+  支持「大图标（一屏一项）/ 列表」两种视图，左软键切换并记住选择。
+- **通话与通讯录**：T9 拨号、输入号码实时反查姓名；Room 本地联系人与系统联系人合并，可增删改；
+  支持拼音首字母与姓名原文搜索；删除需二次确认。
+- **信息**：会话列表 + 详情，写短信预填收件人并经 `ACTION_SENDTO`（`smsto:`）交给系统短信应用。
+- **相机 / 图库**：CameraX 真实预览、拍照录像；图库按文件夹浏览，长标题跑马灯，点图交给系统图库看大图。
+- **音乐 / 视频 / 录音**：后台播放、进度调节；音乐列表支持 T9 数字实时搜索。
+- **文件管理**：真实文件系统浏览，删除 / 新建文件夹 / 复制 / **剪切** / 粘贴，打开文件走 `FileProvider` + `ACTION_VIEW`。
+- **语音播报**：整点报时、主菜单、拨号数字、联系人、短信正文五处触发，默认关闭。
+- **工具箱**：计算器、日历、记事本、秒表、世界时钟、单位换算、闹钟。
+- **游戏**：贪吃蛇、俄罗斯方块。
+- **系统整合**：可作为默认桌面；无障碍服务只提供两个全局动作，不监听事件、不读窗口节点。
+
+## 三、架构
+
+单 Activity + MVVM/MVI 单向数据流：
+
+- **View 层（Compose）**：`ui/` 下全部为无状态 `@Composable`，只渲染 `UiState`、把操作回调给 ViewModel。
+- **状态层（MVI）**：`logic/ScreenState.kt` 定义不可变 `UiState`、`Screen` 状态机与枚举，所有界面切换由一份状态驱动。
+- **ViewModel**：`logic/PhoneViewModel.kt` 是唯一状态持有者，意图 → `StateFlow<UiState>` → 重组；
+  `SharedFlow` 处理一次性事件（跳系统面板、提示条）。
+- **数据层**：`data/` 下 Room（`SageDatabase` + `LocalContact` 实体/DAO/Repository），Flow 推送给界面。
+- **服务层**：`MusicService`（前台播放 + MediaSession）、`RetroNotificationService`（通知监听）、
+  `SageAccessibilityService`（两个全局动作）。
+
+```
+app/src/main/java/com/sage/keyphone/
+├── MainActivity.kt              单 Activity 入口、权限请求、沉浸式设置
+├── logic/                       ViewModel、UiState 状态机、业务逻辑
+│   ├── ScreenState.kt           Screen 枚举 + UiState + 各类常量
+│   ├── PhoneViewModel.kt        唯一状态持有者（约 4400 行，按键分发与业务都在这里）
+│   └── Changelog.kt             更新日志数据（结构化，不在小屏解析 markdown）
+├── data/                        Room 数据库与仓库
+├── service/                     音乐服务、通知监听、无障碍服务
+├── ui/                          Compose 界面
+│   ├── DisplayPanel.kt          上方屏幕区（54%）与各界面内容分派
+│   ├── KeypadPanel.kt           下方键盘区（46%）：软键、方向键、数字键
+│   ├── file/                    文件管理
+│   ├── media/                   相机、图库、音乐、视频
+│   ├── games/                   贪吃蛇、俄罗斯方块
+│   ├── settings/                设置各分类
+│   └── theme/                   配色与字号缩放
+└── util/                        系统能力封装（电量/网络/蓝牙/音量/权限/TTS）
+```
+
+技术栈：Kotlin + Jetpack Compose + Material 3 + Coroutines/Flow + ViewModel + KSP，
+Gradle Version Catalog 统一管理依赖。
+
+## 四、第三方依赖
+
+| 依赖 | 用途 |
+| --- | --- |
+| AndroidX Core / Activity Compose / Lifecycle | 基础组件、ViewModel、生命周期 |
+| Jetpack Compose + Material 3 | 声明式 UI |
+| **Room**（`room-runtime` + `room-ktx` + `room-compiler`，KSP） | 本地联系人持久化 |
+| **CameraX**（`camera-camera2` / `camera-lifecycle` / `camera-view` / `camera-video`） | 相机预览、拍照、录像 |
+| **Coil**（`coil-compose`） | 主页壁纸加载 |
+| pinyin4j | 汉字转拼音，支撑 T9 输入与搜索 |
+| material-icons-core | 主菜单大图标视图的内建矢量图标（不引入图片资源） |
+
+## 五、构建
+
+环境：JDK 17、Android SDK（compileSdk 34）。
+
+```bash
+# Debug：不混淆、默认签名，用于自测
+./gradlew :app:assembleDebug
+
+# Release：R8 混淆 + 资源压缩 + 正式签名
+./gradlew :app:assembleRelease
+```
+
+产物：`app/build/outputs/apk/debug/app-debug.apk`、`app/build/outputs/apk/release/app-release.apk`。
+
+## 六、签名说明
+
+**仓库不包含任何私钥。** 发布签名证书（keystore）只保存在本地，`app/keystore/` 与 `keystore.properties`
+都在 `.gitignore` 里。没有配置签名时，`assembleRelease` 会产出**未签名** APK，仅用于验证能否打包。
+
+发布前在工程根目录创建 `keystore.properties`：
+
+```properties
+storeFile=keystore/你的证书.jks
+storePassword=你的store口令
+keyAlias=你的别名
+keyPassword=你的key口令
+```
+
+> ⚠️ **keystore 文件与口令必须单独备份**。Android 要求同一应用的升级包使用同一个签名证书，
+> 证书丢失后已安装用户将无法收到更新，只能换包名重新发布。
+
+### 官方发布包的公钥
+
+发布者的公钥证书随仓库提供：**`docs/signing/sage-release-cert.pem`**（X.509，PEM 格式），可用于核验 APK 真伪。
+
+| 项 | 值 |
+| --- | --- |
+| 证书主体 | `CN=SAGE Keyphone, OU=SAGE, O=SAGE, L=Beijing, ST=Beijing, C=CN` |
+| 密钥算法 | RSA 4096，`SHA384withRSA` 自签名 |
+| 有效期 | 10,000 天 |
+| **SHA-256 指纹** | `D1:BB:AC:02:04:19:09:6E:2F:8B:F3:95:5D:5C:A2:4F:1A:1F:92:12:17:91:02:21:26:FE:AA:77:4E:93:0F:2C` |
+| SHA-1 指纹 | `51:4B:01:65:8C:4C:85:88:95:CA:E8:88:25:13:C6:52:2D:7B:01:3A` |
+
+校验下载到的 APK：
+
+```bash
+# 用 Android SDK build-tools 里的 apksigner
+apksigner verify --print-certs SAGE-keyphone-v1.0.0-release.apk
+```
+
+输出里的 `certificate SHA-256 digest` 应与上表一致（不区分大小写、可忽略冒号）。
+不一致说明这个 APK 不是用官方证书签的，**不要安装**。
+
+## 七、权限与首次启动
+
+首次启动进入全屏引导：欢迎 → 隐私政策（勾选同意）→ 一键申请权限 → 特色介绍 → 开始使用。
+
+| 权限 | 用途 |
+| --- | --- |
+| `READ_CONTACTS` | 读取系统联系人并与本地通讯录合并 |
+| `CALL_PHONE` | 「直接拨号」开启后按绿键拨出 |
+| `READ_CALL_LOG` | 通话记录 |
+| `CAMERA` / `RECORD_AUDIO` | 相机、录像、录音机 |
+| `READ_MEDIA_*`（Android 13+） | 图库、音乐、视频扫描 |
+| `READ_SMS` | 只读收件箱；发短信交给系统短信应用 |
+| `POST_NOTIFICATIONS` | 音乐播放通知 |
+| `MANAGE_EXTERNAL_STORAGE`（特殊权限） | 文件管理写入共享存储，首次进入时引导开启 |
+| 无障碍服务（需手动开启） | 主页红键开最近任务、下键拉通知栏 |
+| 通知使用权（需手动开启） | 通知监听与清理 |
+
+## 八、已知限制
+
+- 无障碍服务只能由用户在系统设置里手动勾选；未开启时红键会明确提示，不会假装打开后台。
+- `GLOBAL_ACTION_RECENTS` 只能「打开」最近任务，Android 未向第三方开放「清空后台」的 API。
+- Android 11+ 分区存储下共享目录默认只读，文件管理写入必须授予「所有文件访问」。
+- 语音播报依赖系统 TTS 引擎；精简 ROM 不带引擎时只显示状态、不发声。
+- 本应用不内置短信发送能力（需成为默认短信应用才会真正发送），写短信是唤起系统短信应用。
+
+## 九、更新日志
+
+详见 [CHANGELOG.md](CHANGELOG.md)。开发交接见 [HANDOFF.md](HANDOFF.md)。

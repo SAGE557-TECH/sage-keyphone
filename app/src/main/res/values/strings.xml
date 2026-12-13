@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SAGE 按键机</string>
+    <string name="accessibility_service_label">SAGE 按键机 辅助服务</string>
+    <!-- 无障碍服务说明：系统设置页会原样展示给用户，必须说清只做什么、不做什么 -->
+    <string name="accessibility_service_description">只用于「主页红键打开最近任务」。不读取屏幕内容，不监听输入，不收集任何信息。</string>
+</resources>

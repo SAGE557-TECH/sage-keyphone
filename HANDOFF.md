@@ -1,0 +1,145 @@
+# 开发交接（给下一位接手的人 / AI）
+
+> 目标：读完这份文档，你能在不问原作者的情况下改功能、跑构建、发版本。
+> 最后更新：2026-12-13，对应版本 **v1.0.0**（versionCode 100）。
+
+---
+
+## 0. 一句话现状
+
+可运行、已发版的 Android 按键机 App（`com.sage.keyphone`）。代码完整、构建通过、
+release 包 4.6MB（R8 混淆 + 资源压缩）、签名证书已生成但**只在本地**（仓库里只有公钥证书）。
+当前没有待修复的崩溃或阻塞问题。
+
+## 1. 环境（Windows + 本机 portable 工具链）
+
+项目根目录 `RetroPhone/`，工具链在与之平级的 `tools/` 下，**不需要系统装 JDK / Gradle**：
+
+```bash
+export JAVA_HOME=/c/.../tools/jdk/jdk-17.0.2
+../tools/gradle-8.7/gradle-8.7/bin/gradle assembleRelease --offline -q
+```
+
+- `--offline` 必须带：这台机器网络受限，依赖已在 Gradle 缓存里。
+- 输出里出现 `xargs: environment is too large for exec` 是**无害噪音**，不是构建失败。
+- 判断成功看 exit code，不要看有没有 warning。
+- adb：`tools/android-sdk/platform-tools/adb.exe`；模拟器 MuMu，实例端口 `127.0.0.1:16384`（Android 15，900×1600，density 240）。
+  - 模拟器实例被关掉后：`MuMuManager.exe info -v 0` 看 `player_state`，`adb connect 127.0.0.1:16384` 重连。
+  - 截图坐标换算：`screencap` 出来的图若被缩放到 600 或 612 宽，乘 `900/宽` 得到点击坐标。
+- 装包注意：debug 与 release 签名不同，`install -r` 会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，先 `adb uninstall`。
+- versionCode 调小时（如 120 → 100）也必须先卸载，否则降级失败。
+
+## 2. 代码地图：改哪里
+
+| 想改什么 | 去哪个文件 |
+| --- | --- |
+| 加/改一个界面 | `logic/ScreenState.kt` 加 `Screen` 枚举 + `UiState` 字段；`ui/DisplayPanel.kt` 的 `ScreenContent` 加分支 |
+| 改按键行为 | `logic/PhoneViewModel.kt` 的 `onRedKey / onSoftLeft / onSoftRight / onConfirm / onUp / onDown / onLeft / onRight` |
+| 改软键标签 | `logic/ScreenState.kt` 里的派生属性（左/中/右标签集中在 UiState 扩展属性） |
+| 改键盘外观 | `ui/KeypadPanel.kt`（软键 / 方向键 / 数字键 / 绿红键） |
+| 改屏幕区布局 | `ui/DisplayPanel.kt`；字号统一走 `theme/lcdSp()` |
+| 改配色 | `ui/theme/Theme.kt`（`PhoneBody` 机身深色 `#17191C`、`ScreenLight` 屏幕米色 `#DDE5CC`） |
+| 改更新的内容 | `logic/Changelog.kt`（结构化数据）+ `CHANGELOG.md`（长文） |
+| 改引导流程 | `ui/onboarding/FullScreenPermissionGuide.kt` + `util/PermissionManager.kt` 的 `Step` |
+| 加系统能力 | `util/` 下新建封装，**不要**在 Composable 里直接调系统 API |
+
+架构是 **单 Activity + MVVM/MVI**：`UiState` 是不可变 data class，`PhoneViewModel` 是唯一状态持有者，
+`ui/` 全部无状态。**不要在 Composable 里用 `remember` 存业务状态**——必须走 `UiState`，否则旋转/重建就丢。
+
+## 3. 必须知道的 10 个坑（都踩过）
+
+1. **红键有三档语义**，改之前先看 `onRedKey()`：
+   待机 = 开最近任务；输入界面 = 退出输入（内容保留）；工具子页面 = 退工具菜单；其余 = 回主页。
+   判断用的两个函数：`isTextEntryScreen()`、`isToolSubScreen()`。**工具子页面直接调 `back()`**，
+   这样和右软键、系统返回键走同一条路径，不会出现两个键两种结果。
+2. **文本输入退出前必须 `commitPendingInput()`**，否则打了一半的拼音会凭空消失。
+3. **`Modifier.basicMarquee()` 需要宽度约束**（`fillMaxWidth()` 或 `weight(1f)`），
+   否则文字根本不滚，看起来像没生效。图库/文件管理的长标题都靠这个。
+4. **不要用 `file://` 往外传文件**（Android 7+ 抛 `FileUriExposedException`）。
+   走 `FileProvider.getUriForFile(app, "${packageName}.fileprovider", file)` + `ACTION_VIEW`，
+   路径白名单在 `res/xml/file_paths.xml`。
+5. **Android 11+ 共享存储只读**。文件管理的删除/新建/粘贴要 `MANAGE_EXTERNAL_STORAGE`，
+   这是特殊权限，只能在系统设置里开，代码里用 `PermissionManager.hasAllFilesAccess()` 查 +
+   `openAllFilesAccessSettings()` 跳转。没授权时界面标「只读」，不要静默失败。
+6. **沉浸式不要 `hide(systemBars())`**。本项目要求系统状态栏常显（老人要看时间和电量），
+   正确做法是 `setDecorFitsSystemWindows(false)` + 屏内 `safeDrawingPadding()`；
+   状态栏底色取机身色、图标设白色（`isAppearanceLightStatusBars = false`），否则会多一条割裂的深色带。
+7. **TTS 是全局单例** `util/TTSManager.kt`，按需 `attach` / 关闭即 `stop()` + `shutdown()`。
+   触发场景**严格限定五处**，别的地方面再加播报会吵到用户。Manifest 里 `TTS_SERVICE` 的 `<queries>` 不能删，
+   否则 Android 11+ 查不到引擎。
+8. **Compose 状态别塞普通 object 字段**（`remember` 也行但要 `rememberSaveable`）。
+   历史上把勾选状态放进 `object AgreementHolder`，勾了不重组，按钮永远灰的。
+9. **相机退出必须 `unbindAll()`**。`bindToLifecycle` 绑的是 Activity，界面退出不代表相机停，
+   否则退出后摄像头还在采集、耗电。
+10. **别在按键路径上查数据库**。历史上每按一个数字查一次 Room + ContactsContract，11 位号码 = 22 次查询，会卡。
+    现在是纯内存匹配 `UiState.contacts`，首次进入后台读一次系统联系人。
+
+## 4. 构建与发版（四步都要做完）
+
+```bash
+# 1. 构建 release
+export JAVA_HOME=<tools>/jdk/jdk-17.0.2
+<tools>/gradle-8.7/bin/gradle assembleRelease --offline -q
+
+# 2. 归档到 dist（dist/ 在 .gitignore 里，不进仓库）
+cp app/build/outputs/apk/release/app-release.apk ../dist/SAGE-keyphone-v1.0.0-release.apk
+cp app/build/outputs/apk/debug/app-debug.apk     ../dist/SAGE-keyphone-v1.0.0-debug.apk
+
+# 3. 提交
+git add -A && git commit -m "release: SAGE 按键机 v1.0.0（…）"
+
+# 4. 打 tag（annotated，和既有标签一致）
+git tag -a v1.0.0 -m "SAGE 按键机 v1.0.0"
+```
+
+**历史上出过的错**：只跑了第 1 步就宣布「已发布」，结果 tag 没有、commit 没有、dist 里还是旧包。
+四步缺一不可。
+
+发版前用 `aapt dump badging` 确认 `versionCode` / `versionName`，用 `apksigner verify --print-certs`
+确认签名指纹是官方证书——这两条比「装上去能开」更能证明包是对的。
+
+## 5. 签名与密钥（最敏感）
+
+- keystore：`app/keystore/sage-release.jks`（RSA 4096，别名 `sage`，10000 天）
+- 口令：工程根目录 `keystore.properties`（**不在仓库里**）
+- 公钥证书：`docs/signing/sage-release-cert.pem`（在仓库里，供用户核验 APK，SHA-256 见 README）
+- `.gitignore` 已排除 `app/keystore/`、`*.jks`、`keystore.properties`
+
+**不要**把 keystore 或口令写进 `build.gradle.kts`（早期版本把 demo 口令硬编码在 fallback 里，已移除）。
+现在没有 `keystore.properties` 时 release 自动产出未签名 APK，不会打错证书的包。
+
+> 接手时务必确认 keystore 文件与口令有独立备份。这个文件丢了，已发布版本就永远无法再更新。
+
+## 6. 已知隐患 / 待办
+
+1. **偶发 `Unresolved reference`**：早期在本机构建时，新增的函数/文件数次报「找不到符号」，
+   清缓存、`--rerun-tasks`、关增量都无效，最后只能把逻辑内联进既有文件绕开。
+   怀疑与本机 Gradle 环境（`xargs: environment is too large`）有关，未定位根因。
+   若再遇到，优先怀疑这个，而不是代码写错。
+2. **模拟器触摸注入偶发失效**：`input tap` 不再生效但 `input keyevent` 仍然有效，
+   `am force-stop` + 重启应用即可恢复。不是 App 的 bug。
+3. 短信只读：要真正发送需成为默认短信应用，当前是唤起系统短信应用。
+4. 无障碍与通知使用权都必须用户手动开启，代码无法自助授权。
+5. 通知中心已被移除（改由系统通知栏承担），`RetroNotificationService` 仍在，用于清理系统通知。
+
+## 7. 手动验收清单
+
+改完按键/界面后至少过一遍：
+
+- [ ] 主页：红键（最近任务/提示）、下键（通知栏）、右键（我的应用）、左软键（通知）、右软键（通讯录）
+- [ ] 主菜单：左软键切大图标/列表，重启 App 后视图保持
+- [ ] 工具 → 计算器 → 红键 → 回到工具菜单（不是主页）
+- [ ] 工具 → 记事本列表 → 红键 → 回到工具菜单，光标停在记事本
+- [ ] 输入界面（联系人编辑）：右软键退格、红键退出且内容保留
+- [ ] 文件管理：选项五项（删除/新建/复制/剪切/粘贴）、剪切后粘贴真的搬走
+- [ ] 图库：长标题滚动、点图进系统图库
+- [ ] 音乐列表：按数字实时过滤
+- [ ] 设置：十项齐全、版本号与 `build.gradle.kts` 一致
+- [ ] 状态栏：时间/电量常显，且不遮挡屏幕内容
+
+## 8. 代码风格约定
+
+- 注释写「为什么」，不写「做了什么」。这个项目里大量注释是踩坑记录，改代码时别顺手删掉。
+- 面向使用者的话要具体：「粘贴失败：系统不允许写入这个位置」好过「操作失败」。
+- 字号一律走 `lcdSp()`、间距走 dp，不要硬编码 px。
+- 新增界面先在 `ScreenState.kt` 定义状态，再写 `@Composable`，最后接按键分发——反过来做会漏分支。

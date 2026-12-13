@@ -1,0 +1,980 @@
+package com.sage.keyphone.logic
+
+import android.graphics.Bitmap
+import com.sage.keyphone.data.LocalContact
+import com.sage.keyphone.ui.theme.UiScale
+import com.sage.keyphone.util.DeviceInfo
+import com.sage.keyphone.util.NetworkStatus
+import com.sage.keyphone.util.StorageStatus
+
+/**
+ * 应用内可达的全部界面。单 Activity + 状态机，不引入导航框架。
+ */
+enum class Screen {
+    STANDBY,
+    /** 上方向键进入的控制中心（静音 / 亮度 / 手电筒） */
+    CONTROL_CENTER,
+    MENU,
+    DIAL,
+    /** 真实短信收件箱（只读） */
+    SMS_LIST,
+    SMS_DETAIL,
+    /** 写短信（模拟发送，不发真实短信） */
+    MESSAGE_COMPOSER,
+    CONTACTS,
+    CONTACT_DETAIL,
+    /** 本地联系人编辑（新增 / 修改），由列表选项菜单进入 */
+    CONTACT_EDIT,
+    /** 已安装的第三方应用列表，T9 搜索 + 确认键启动 */
+    APP_LIST,
+    CALL_LOG,
+    SETTINGS,
+    SETTINGS_SOUND,
+    SETTINGS_PROFILE,
+    SETTINGS_DISPLAY,
+    SETTINGS_NETWORK,
+    SETTINGS_BATTERY,
+    /** v1.2.0：语音播报总开关（TTS） */
+    SETTINGS_TTS,
+    /** v1.1.0：无障碍服务（开启后主页红键可打开最近任务） */
+    SETTINGS_ACCESSIBILITY,
+    /** v1.1.0：更新日志，只读列表 */
+    SETTINGS_CHANGELOG,
+    /** v1.2.0：真实文件浏览（从主菜单进入，原设置里的「文件管理」上移） */
+    FILE_MANAGER,
+    TOOLS,
+    CALCULATOR,
+    CALENDAR,
+    NOTE_LIST,
+    NOTE_EDIT,
+    STOPWATCH,
+    WORLD_CLOCK,
+    UNIT_CONVERTER,
+    ALARM,
+    STORAGE,
+    ABOUT,
+    GAMES,
+    SNAKE,
+    TETRIS,
+    MEDIA,
+    MUSIC_LIST,
+    MUSIC_PLAYER,
+    RECORDER,
+    RECORDER_LIST,
+    VIDEO_LIST,
+    VIDEO_PLAYER,
+    GALLERY_LIST,
+    GALLERY_VIEW,
+    CAMERA
+}
+
+/**
+ * 权限三态。NOT_REQUESTED 与 DENIED 必须区分：
+ * 前者在需要时自动弹系统授权框，后者直接给「去设置」或回退处理，避免反复骚扰用户。
+ */
+enum class PermissionState {
+    NOT_REQUESTED,
+    GRANTED,
+    DENIED
+}
+
+/**
+ * 情景模式。切换时按预设批量改开关，用户之后仍可单独调整，
+ * 因此这里只描述预设值，不反向锁定其它设置项。
+ * sound=false 的两种模式（会议、学习）还会顺手把系统铃声压静音，状态栏因此会多出「静音」。
+ */
+enum class SceneProfile(
+    val label: String,
+    val sound: Boolean,
+    val vibrate: Boolean,
+    val maxRing: Boolean
+) {
+    STANDARD("标准", sound = true, vibrate = true, maxRing = false),
+    MEETING("会议", sound = false, vibrate = true, maxRing = false),
+    OUTDOOR("户外", sound = true, vibrate = true, maxRing = true),
+    STUDY("学习", sound = false, vibrate = false, maxRing = false)
+}
+
+/**
+ * 联系人精简模型：列表与详情只需要姓名和号码，其余字段不查以降低开销。
+ * searchDigits 是读取时算好的 T9 数字索引（全拼 + 首字母），按键过滤只做子串判断，
+ * 避免每次重组都跑一遍汉字转拼音。
+ */
+data class ContactEntry(
+    val name: String,
+    val number: String,
+    val searchDigits: String = ""
+)
+
+/**
+ * 已安装的第三方应用（用于主菜单「我的应用」）。
+ * searchDigits 由应用名按 T9 规则预生成，过滤时只做子串判断。
+ */
+data class AppInfo(
+    val label: String,
+    val packageName: String,
+    val searchDigits: String = ""
+)
+
+/** 相册文件夹（MediaStore 的 BUCKET_DISPLAY_NAME 分组） */
+data class GalleryFolder(
+    val name: String,
+    val count: Int,
+    val cover: MediaItem
+)
+
+/** 短信会话：同一号码的短信归到一组，像聊天列表一样只占一行 */
+data class SmsConversation(
+    val address: String,
+    val title: String,
+    val latest: SmsEntry,
+    val count: Int
+)
+
+/** 本机通话记录；类型文案固定为「已发起拨号」，不区分呼入呼出 */
+data class CallRecord(
+    val number: String,
+    val timestamp: Long,
+    val type: String
+)
+
+/** 记事本条目：内容与保存时间，时间戳同时充当删除时用的主键 */
+data class Note(
+    val content: String,
+    val timestamp: Long
+)
+
+/** 闹钟条目：仅界面模拟，不调度系统闹钟 */
+data class AlarmEntry(
+    val hour: Int,
+    val minute: Int,
+    val enabled: Boolean
+)
+
+/**
+ * 主菜单九项，顺序即上下键的选择顺序。
+ * v1.2.0：「存储」「关于」下沉到设置里，主菜单这一格换成「文件管理」。
+ */
+val MENU_ITEMS: List<String> = listOf(
+    "信息", "通讯录", "通话记录", "工具", "游戏", "多媒体", "设置", "文件管理", "我的应用"
+)
+
+/** 游戏子菜单两项 */
+val GAME_ITEMS: List<String> = listOf("贪吃蛇", "俄罗斯方块")
+
+/** 多媒体子菜单五项 */
+val MEDIA_ITEMS: List<String> = listOf("音乐", "录音", "视频", "图库", "相机")
+
+/**
+ * 一条真实录音。文件落在应用自己的外部目录里，卸载应用才会消失，
+ * 不需要任何存储权限；时长从文件本身读出，不靠文件名猜。
+ */
+data class RecordingClip(
+    val path: String,
+    val name: String,
+    val durationMs: Long,
+    val sizeBytes: Long
+)
+
+/** 播放进度轮询间隔：200ms 足够让进度条看起来是连续的，又不至于每帧都改状态 */
+const val PLAYBACK_STEP_MS: Long = 200L
+
+/** 看图界面解码目标边长（像素）：按键机屏幕最长边不到 1080，取 1080 已够清晰 */
+const val IMAGE_MAX_PX: Int = 1080
+
+/** 录音计时器与波形刷新的间隔 */
+const val RECORDER_STEP_MS: Long = 100L
+
+/** 波形采样点数，越多越细腻但每帧绘制开销也越大 */
+const val WAVEFORM_BARS: Int = 26
+
+/** 工具子菜单七项 */
+val TOOL_ITEMS: List<String> = listOf(
+    "计算器", "日历", "记事本", "秒表", "世界时间", "单位换算", "闹钟"
+)
+
+/**
+ * 设置分类十项，进入后各自是独立界面。
+ * v1.2.0：原主菜单的「存储」「关于」并入这里，另加「语音播报」总开关。
+ */
+val SETTING_CATEGORIES: List<String> = listOf(
+    "声音与振动", "情景模式", "显示设置", "网络与连接", "电池与省电", "语音播报",
+    "存储", "关于", "无障碍服务", "更新日志"
+)
+
+/** 语音播报页两行：总开关（可切）、引擎状态（只读，念出来也没意义） */
+val TTS_ROWS: List<String> = listOf("语音播报", "引擎状态")
+const val TTS_ROW_COUNT: Int = 2
+
+/** 无障碍页三行：状态（只读）、去开启、试一下 */
+val ACCESSIBILITY_ROWS: List<String> = listOf("服务状态", "去系统设置开启", "试打开最近任务")
+
+const val ACCESSIBILITY_ROW_COUNT: Int = 3
+
+/** 存储页最后两行是可执行动作，光标落在其上时确认键生效 */
+val STORAGE_ACTIONS: List<String> = listOf("清空通话记录", "清理媒体缓存")
+
+/**
+ * 控制中心九行，顺序即上下键的浏览顺序，也是真实手机下拉面板的顺序：
+ * 飞行模式 → 情景模式 → 音量 → 亮度 → 音乐 → Wi-Fi → 蓝牙 → 数据 → 手电筒。
+ * 情景模式、音量、亮度、音乐这四项本机就能改，按下去立刻变；
+ * 飞行模式、Wi-Fi、蓝牙、移动数据属于只有系统能改的开关，只能把用户送到系统面板，
+ * 但显示的仍是读到的真值，不画假开关。
+ */
+val CONTROL_ROWS: List<String> = listOf(
+    "飞行模式", "情景模式", "音量", "亮度", "音乐", "WiFi", "蓝牙", "数据", "手电筒"
+)
+
+/** 控制中心行数，按键路由与界面渲染共用 */
+const val CONTROL_ROW_COUNT: Int = 9
+
+/**
+ * 控制中心各行的下标。
+ * 之前每处都写裸数字（index == 3 是手电筒），行序一改就会错位；这里集中定义，
+ * 按键路由与界面文案都引用它，改顺序只需要动上面那个列表。
+ */
+object ControlRow {
+    const val AIRPLANE = 0
+    const val PROFILE = 1
+    const val VOLUME = 2
+    const val BRIGHTNESS = 3
+    const val MUSIC = 4
+    const val WIFI = 5
+    const val BLUETOOTH = 6
+    const val MOBILE_DATA = 7
+    const val TORCH = 8
+
+    /** 这一行是不是「本机改不了、只能跳系统面板」的开关 */
+    fun isSystemOnly(index: Int): Boolean =
+        index == AIRPLANE || index == WIFI || index == BLUETOOTH || index == MOBILE_DATA
+}
+
+/** 铃声档位文案，左右键循环切换，确认键试听 */
+val RINGTONE_NAMES: List<String> = listOf("清脆", "和弦", "悠长")
+
+/** 亮屏时间档位：仅保存状态，不真实锁屏 */
+val SCREEN_TIMEOUT_LABELS: List<String> = listOf("15秒", "30秒", "1分钟")
+
+/** 存储页媒体分类，占用值按固定模拟数据展示，不扫描真实存储 */
+val MEDIA_CATEGORIES: List<String> = listOf("音乐", "视频", "图片", "录音")
+
+/**
+ * 文件管理器里的一行：目录在前、文件在后，同一组内按名字排序。
+ * 只存真正的 [java.io.File] 字段，不在 UI 层再 stat 一次磁盘。
+ */
+data class FileEntry(
+    val name: String,
+    val path: String,
+    val isDir: Boolean,
+    val sizeBytes: Long,
+    val modifiedMs: Long
+)
+
+/** 文件管理左软键的选项菜单；顺序即上下键的浏览顺序 */
+val FILE_MENU_ACTIONS: List<String> = listOf("删除", "新建文件夹", "复制", "剪切", "粘贴")
+
+const val FILE_MENU_COUNT: Int = 5
+
+/** 剪贴板动作：粘贴时决定是「留下一份」还是「搬过去」 */
+const val FILE_CLIP_COPY: Int = 0
+const val FILE_CLIP_CUT: Int = 1
+
+/** 通话记录类型文案 */
+const val CALL_TYPE_DIALED: String = "已发起拨号"
+
+/** 通话记录最多保留条数 */
+const val MAX_CALL_RECORDS: Int = 100
+
+/** 通讯录搜索条件最长位数 */
+const val MAX_CONTACT_QUERY: Int = 12
+
+/** 联系人姓名最长字数：屏幕上两行内能显示完，也不会撑爆数据库字段 */
+const val MAX_CONTACT_NAME: Int = 20
+
+/** 拨号输入最长位数 */
+const val MAX_DIAL_LENGTH: Int = 20
+
+/** 记事本最多保留条数 */
+const val MAX_NOTES: Int = 50
+
+/** 笔记列表里首行预览截断长度 */
+const val NOTE_PREVIEW_LENGTH: Int = 20
+
+/** 亮度档位范围：1 最暗、5 最亮 */
+const val BRIGHTNESS_MIN: Int = 1
+const val BRIGHTNESS_MAX: Int = 5
+
+/**
+ * 音量档位：统一按 10 格算。
+ * 系统音频流自己有 15 格、100 格等不同上限，直接显示「100/100」既看不懂也没法一格格调，
+ * 这里把真实音量折成 10 格，按键每按一下正好一格。
+ */
+const val VOLUME_STEPS: Int = 10
+
+/**
+ * 各设置子页与存储页的行数。按键路由与界面渲染共用同一组常量，
+ * 避免一边改了行数、另一边还按旧值循环，导致最后一项按不到。
+ */
+const val SOUND_ROW_COUNT: Int = 4
+const val PROFILE_ROW_COUNT: Int = 4
+const val DISPLAY_ROW_COUNT: Int = 4
+const val NETWORK_ROW_COUNT: Int = 6
+const val BATTERY_ROW_COUNT: Int = 2
+const val STORAGE_ROW_COUNT: Int = 7
+const val ABOUT_ROW_COUNT: Int = 7
+
+/** 关于页七行：前五项是只读信息，后两项是可执行动作 */
+val ABOUT_ROWS: List<String> = listOf(
+    "软件版本", "设备型号", "Android 版本", "处理器架构", "屏幕分辨率", "法律信息", "恢复出厂设置"
+)
+
+/** 三条预设闹钟，仅作演示 */
+val DEFAULT_ALARMS: List<AlarmEntry> = listOf(
+    AlarmEntry(hour = 7, minute = 0, enabled = false),
+    AlarmEntry(hour = 12, minute = 30, enabled = false),
+    AlarmEntry(hour = 22, minute = 0, enabled = false)
+)
+
+/**
+ * 单一 UI 状态。所有界面、光标位置、输入内容、开关与计时数据都在这里，
+ * 放在 ViewModel 里用 StateFlow 暴露，配置变化（旋转、深色切换）不丢。
+ */
+data class UiState(
+    val screen: Screen = Screen.STANDBY,
+    val dialNumber: String = "",
+    val menuIndex: Int = 0,
+    val contactIndex: Int = 0,
+    val detailIndex: Int = 0,
+    val callLogIndex: Int = 0,
+    val settingsIndex: Int = 0,
+    /**
+     * 从设置返回时该回哪一屏。
+     * 设置有两个入口（主菜单第七项、控制中心左软键），回去的路径不一样；
+     * 记下入口比事后猜「大概是主菜单」可靠，也不会把用户扔到他没去过的界面。
+     */
+    val settingsReturn: Screen = Screen.MENU,
+    val contacts: List<ContactEntry> = emptyList(),
+    /** 本地 Room 通讯录联系人，与系统联系人合并展示 */
+    val localContacts: List<LocalContact> = emptyList(),
+    /** 通讯录是从待机右软键进来的（返回该回待机） */
+    val contactsFromStandby: Boolean = false,
+    /** 通讯录选项菜单是否展开 */
+    val contactMenuOpen: Boolean = false,
+    /** 选项菜单当前高亮项：0 添加 1 编辑 2 删除 */
+    val contactMenuIndex: Int = 0,
+    val callLogs: List<CallRecord> = emptyList(),
+    val permission: PermissionState = PermissionState.NOT_REQUESTED,
+    val contactsLoading: Boolean = false,
+    // ---- 短信收件箱 ----
+    /** 读到的真实短信，最新在前 */
+    val smsMessages: List<SmsEntry> = emptyList(),
+    /** 列表光标 */
+    val smsIndex: Int = 0,
+    /** 详情页看的是哪一条；与列表同源，避免下标错位 */
+    val smsDetailIndex: Int = 0,
+    /** 读短信权限状态；未授予时列表页给出「允许」入口 */
+    val smsPermission: PermissionState = PermissionState.NOT_REQUESTED,
+    /** 需要 Activity 拉起读短信权限时自增 */
+    val smsPermissionTick: Int = 0,
+
+    /** 信息界面已输入的正文 */
+    val messageText: String = "",
+    /** 字母大小写：false 为 abc，true 为 ABC，信息与记事本共用 */
+    val upperCase: Boolean = false,
+    val soundEnabled: Boolean = true,
+    val vibrateEnabled: Boolean = true,
+    /** 直接拨号开关 */
+    val directDial: Boolean = false,
+    /** 界面缩放档位，屏幕区与键盘区字号都按它换算 */
+    val uiScale: UiScale = UiScale.NORMAL,
+
+    // ---- 设置：声音与铃声 ----
+    val soundMenuIndex: Int = 0,
+    /** 电话、短信铃声各自记住档位 */
+    val ringtoneCall: Int = 0,
+    val ringtoneSms: Int = 1,
+
+    // ---- 设置：情景模式 ----
+    val profile: SceneProfile = SceneProfile.STANDARD,
+    val profileIndex: Int = 0,
+
+    // ---- 设置：显示 ----
+    /** 用户设定亮度 1..5；省电模式下实际取 1，用 effectiveBrightness 读 */
+    val brightness: Int = BRIGHTNESS_MAX,
+    val timeoutIndex: Int = 1,
+    val displayIndex: Int = 0,
+    /** 主页壁纸 Uri 字符串；空串表示用默认纯色背景 */
+    val wallpaperUri: String = "",
+    /** 需要 Activity 拉起壁纸选择器（GetContent）时自增 */
+    val wallpaperPickerTick: Int = 0,
+
+    // ---- 设置：网络 ----
+    /** 网络页只读系统状态，开关能力在系统设置里，因此这里不存模拟开关 */
+    val networkIndex: Int = 0,
+
+    // ---- 设置：电池 ----
+    /** 系统真实电量，0~100；读不到时为 -1，界面显示「--」而不是编一个数字 */
+    val batteryPercent: Int = -1,
+    /** 是否正在充电：插着电时百分比旁边标出来，老人一看就知道要不要拔 */
+    val batteryCharging: Boolean = false,
+    val powerSaving: Boolean = false,
+    val batteryIndex: Int = 0,
+
+    // ---- 设置：语音播报（v1.2.0） ----
+    /** TTS 总开关；关着时任何界面都不出声，也不初始化语音引擎 */
+    val ttsEnabled: Boolean = false,
+    /** 语音播报页光标：0 总开关、1 引擎状态（只读） */
+    val ttsIndex: Int = 0,
+
+    // ---- 文件管理（v1.2.0 从设置上移到主菜单） ----
+    /** 当前目录绝对路径；进页面时定位到应用专属外部目录 */
+    val filePath: String = "",
+    /** 当前目录下的条目，目录在前 */
+    val fileEntries: List<FileEntry> = emptyList(),
+    val fileIndex: Int = 0,
+    /** 左软键展开的选项菜单（删除/新建文件夹/复制/剪切/粘贴） */
+    val fileMenuOpen: Boolean = false,
+    val fileMenuIndex: Int = 0,
+    /** 选项菜单里「删除」需要二次确认 */
+    val fileDeleteArmed: Boolean = false,
+    /** 已复制 / 已剪切、等待粘贴的源路径；空串表示剪贴板是空的 */
+    val fileCopiedPath: String = "",
+    /** 剪贴板动作：FILE_CLIP_COPY 粘贴是复制一份，FILE_CLIP_CUT 粘贴是搬过去 */
+    val fileClipMode: Int = FILE_CLIP_COPY,
+    /** 有没有「所有文件访问」；没有时只能浏览，删除/新建/复制都会失败，界面要提前说清 */
+    val fileWritable: Boolean = true,
+
+    // ---- 设置：无障碍服务（v1.1.0） ----
+    /** 无障碍页光标 */
+    val accessibilityIndex: Int = 0,
+    /** 系统授权名单里有没有本服务；进页面与回到前台各刷新一次 */
+    val accessibilityEnabled: Boolean = false,
+    /** 服务是否真的被系统绑上：勾了但没连上时要给不同的话 */
+    val accessibilityConnected: Boolean = false,
+
+    // ---- 设置：更新日志（v1.1.0） ----
+    /** 更新日志列表光标，上下键移动并自动滚到可见处 */
+    val changelogIndex: Int = 0,
+
+    // ---- 存储 ----
+    val storageIndex: Int = 0,
+    /** App 内模拟短信条数，用于存储页统计 */
+    val sentMessageCount: Int = 0,
+    /** SharedPreferences 目录的实际字节数，存储页用它展示"个人设置"占用 */
+    val prefsBytes: Long = 0L,
+
+    val callPermission: PermissionState = PermissionState.NOT_REQUESTED,
+    /** 功能结果提示（不是按键回显），到时由 ViewModel 清空 */
+    val hint: String? = null,
+    val permissionRequestTick: Int = 0,
+    val callPermissionTick: Int = 0,
+    /** 需要 Activity 启动系统文件选择器时自增，界面侧监听后发起 */
+    val filePickerTick: Int = 0,
+    /** 需要界面层播放试听铃声时自增，值即铃声档位 */
+    val ringtonePreviewTick: Int = 0,
+    val ringtonePreviewIndex: Int = 0,
+
+    // ---- 工具子菜单 ----
+    val toolIndex: Int = 0,
+    /** 计算器状态机快照，纯数据，旋转不丢 */
+    val calculator: CalcState = CalcState(),
+    /** 日历当前显示的年份与月份（月份 1..12） */
+    val calendarYear: Int = 0,
+    val calendarMonth: Int = 0,
+    /** 日历是从待机左方向键进来的（返回该回待机，而不是工具菜单） */
+    val calendarFromStandby: Boolean = false,
+    val notes: List<Note> = emptyList(),
+    val noteIndex: Int = 0,
+    /** 记事本编辑区正文 */
+    val noteDraft: String = "",
+    /** 正在编辑的笔记时间戳；0 表示新建 */
+    val noteEditingAt: Long = 0L,
+    val stopwatchRunning: Boolean = false,
+    /** 已累计的时长（暂停时结算） */
+    val stopwatchBaseMs: Long = 0L,
+    /** 本段计时的起点；运行时用它算差值 */
+    val stopwatchStartedAt: Long = 0L,
+    val worldIndex: Int = 0,
+    val converterCategory: Int = 0,
+    val converterPair: Int = 0,
+    val converterInput: String = "",
+    val alarms: List<AlarmEntry> = DEFAULT_ALARMS,
+    val alarmIndex: Int = 0,
+
+    // ---- 游戏 ----
+    val gameIndex: Int = 0,
+    val snake: SnakeState = newSnake(),
+    /** 确认键暂停/继续；与 gameOver 分开，结束态要显示得分 */
+    val snakePaused: Boolean = false,
+    /** 刚重开、还没第一次动起来。用来区分「待开始」与「玩到一半暂停」 */
+    val snakeReady: Boolean = false,
+    val tetris: TetrisState = newTetris(),
+
+    // ---- 多媒体（图库/音乐/视频读系统媒体库，录音仍是界面模拟） ----
+    val mediaIndex: Int = 0,
+    /** 照片与媒体权限状态，进入三个媒体界面时刷新 */
+    val mediaPermission: PermissionState = PermissionState.NOT_REQUESTED,
+    /** 需要 Activity 拉起媒体权限申请时自增 */
+    val mediaPermissionTick: Int = 0,
+
+    // 音乐
+    val musicTracks: List<MediaItem> = emptyList(),
+    /** 音乐列表 T9 搜索条件（按数字过滤歌名拼音首字母或直接匹配） */
+    val musicQuery: String = "",
+    /** 列表里的光标；进列表时自动落在正在播放的那首上 */
+    val songIndex: Int = 0,
+    /**
+     * 正在播放（或暂停在这一首）的下标。
+     * 与 [songIndex] 分开：歌在后台放着，用户在列表里翻看别的歌，光标不该把播放位置带跑。
+     */
+    val musicIndex: Int = 0,
+    val musicPlaying: Boolean = false,
+    val musicProgressMs: Long = 0L,
+    /** 当前这首的真实时长，来自 MediaPlayer；没有播放时为列表里的时长 */
+    val musicDurationMs: Long = 0L,
+    /** 需要 Activity 拉起通知权限申请时自增（只问一次） */
+    val musicNotificationTick: Int = 0,
+
+    // 视频
+    val videos: List<MediaItem> = emptyList(),
+    val videoIndex: Int = 0,
+    val videoPlaying: Boolean = false,
+    val videoDurationMs: Long = 0L,
+    /** 播放位置：由播放界面每 300ms 上报，左右键的跳转以它为基准 */
+    val videoPositionMs: Long = 0L,
+    /** 待执行的跳转目标；界面 seek 完调用 onVideoSeekApplied 清空 */
+    val videoSeekTarget: Long? = null,
+
+    // 录音（真实麦克风，写 m4a 文件）
+    /** 是否正在录；停止即落盘，没有「暂停中」这种中间态 */
+    val recorderRunning: Boolean = false,
+    val recorderMs: Long = 0L,
+    /** 波形历史，最新在末尾；每格取自 MediaRecorder 的真实振幅 */
+    val waveform: List<Float> = emptyList(),
+    /** 录音权限状态；未授权时录音页给出「允许」入口 */
+    val recorderPermission: PermissionState = PermissionState.NOT_REQUESTED,
+    /** 需要 Activity 拉起录音权限申请时自增 */
+    val recorderPermissionTick: Int = 0,
+    /** 已保存的录音，新在前 */
+    val recordings: List<RecordingClip> = emptyList(),
+    val recordingIndex: Int = 0,
+    /** 正在播放的录音下标，-1 表示没有播放 */
+    val recordingPlaying: Int = -1,
+    /** 删除确认：右软键按第一次置 true 并提示，3 秒内再按才真删 */
+    val recordingDeleteArmed: Boolean = false,
+
+    // 图库
+    val galleryItems: List<MediaItem> = emptyList(),
+    val galleryIndex: Int = 0,
+    // ---- 相册文件夹 ----
+    /** 按文件夹分组的相册；null 表示尚未加载 */
+    val galleryFolders: List<GalleryFolder> = emptyList(),
+    /** 当前选中的文件夹下标 */
+    val galleryFolderIndex: Int = 0,
+    /** 是否进入了某个文件夹看照片 */
+    val galleryInFolder: Boolean = false,
+    /** 当前这张图解码后的位图；切图时先清空，界面不会闪上一张 */
+    val galleryImage: Bitmap? = null,
+    val galleryLoading: Boolean = false,
+    /** 拍照闪光由界面读这个计数触发一次白屏 */
+    val cameraFlashTick: Int = 0,
+    /** 需要 Activity 拉起系统相机时自增 */
+    val cameraLaunchTick: Int = 0,
+    // ---- CameraX ----
+    /** 相机权限状态 */
+    val cameraPermission: PermissionState = PermissionState.NOT_REQUESTED,
+    /** 需要 Activity 拉起相机权限申请时自增 */
+    val cameraPermissionTick: Int = 0,
+    /** 相机模式：false 拍照、true 录像；左软键切换 */
+    val cameraVideoMode: Boolean = false,
+    /** 是否正在录像 */
+    val cameraRecording: Boolean = false,
+    /** 拍照动作计数：界面读到变化执行一次 takePicture */
+    val cameraPhotoTick: Int = 0,
+    /** 开始录像动作计数 */
+    val cameraRecordStartTick: Int = 0,
+    /** 停止录像动作计数 */
+    val cameraRecordStopTick: Int = 0,
+    /** 相机不可用时的说明（没有摄像头 / 权限被拒） */
+    val cameraMessage: String = "",
+    /** 系统相机回传的缩略图，最新在前；只存在内存里，退出应用即丢 */
+    val cameraShots: List<Bitmap> = emptyList(),
+
+    // ---- 通讯录 T9 搜索 ----
+    /** 已输入的数字搜索条件，空串表示不过滤 */
+    val contactQuery: String = "",
+
+    // ---- 本地联系人编辑 ----
+    /** 正在编辑的本地联系人 id；0 表示新增 */
+    val editingContactId: Long = 0L,
+    /** 编辑框里的姓名 */
+    val editingContactName: String = "",
+    /** 编辑框里的号码 */
+    val editingContactNumber: String = "",
+    /** 当前编辑的是姓名(0)还是号码(1)，上下键切换 */
+    val editingContactField: Int = 0,
+
+    // ---- 写短信：收件人 ----
+    /** 短信收件人号码；写短信页顶部输入框 */
+    val smsRecipient: String = "",
+    /** 写短信时焦点是否在收件人栏（true）还是正文（false）；长按 OK 切换 */
+    val smsRecipientFocused: Boolean = true,
+
+    // ---- 拨号 / 写短信时的号码反查姓名 ----
+    /** 当前输入号码匹配到的联系人姓名，空串表示没匹配到 */
+    val dialMatchedName: String = "",
+
+    // ---- 我的应用 ----
+    val appList: List<AppInfo> = emptyList(),
+    val appListLoading: Boolean = false,
+    val appIndex: Int = 0,
+    /** 应用列表 T9 搜索条件 */
+    val appQuery: String = "",
+
+    // ---- 系统通知（只用于待机页那一行「N 条通知」计数） ----
+    /** 系统通知，最新在最前；来源是通知监听服务的单例仓库 */
+    val notifications: List<RetroNotification> = emptyList(),
+    /** 通知使用权是否已授予 */
+    val notifEnabled: Boolean = false,
+    /** 监听服务是否真的连上了：授权了但服务掉线时不能显示成「暂无通知」 */
+    val notifConnected: Boolean = false,
+
+    // ---- 控制中心（待机按 ↑） ----
+    val controlIndex: Int = 0,
+    val silentMode: Boolean = false,
+    val torchOn: Boolean = false,
+    /** 设备没有闪光灯时，手电筒一行显示「不支持」而不是给个按了没反应的开关 */
+    val torchAvailable: Boolean = true,
+    /** 媒体音量档位（0..VOLUME_STEPS），由 AudioManager 的真实值折算而来 */
+    val volumeLevel: Int = 0,
+    val volumeMax: Int = VOLUME_STEPS,
+    /** 音乐流被静音（音量 0 或按下静音），与铃声静音是两回事 */
+    val volumeMuted: Boolean = false,
+    val wifiOn: Boolean = false,
+    val bluetoothOn: Boolean = false,
+    /** Android 12 起读蓝牙需要 BLUETOOTH_CONNECT，读不到时这一行写「需权限」 */
+    val bluetoothReadable: Boolean = true,
+    val mobileDataOn: Boolean = false,
+
+    // ---- 常用应用（v1.2.0 起并入「我的应用」，此项只剩控制中心读取的飞行模式） ----
+    /** 飞行模式：控制中心第一行显示「开 / 关」 */
+    val airplaneMode: Boolean = false,
+
+    // ---- 主菜单视图（v1.2.0） ----
+    /** true 为大图标视图（1×1，一屏一项），false 为列表；左软键切换并持久化 */
+    val menuGridView: Boolean = false,
+
+    // ---- 输入法（信息与记事本共用一套） ----
+    /** true 为 T9 拼音输入，false 为原来的字母多击；星号键循环切换 */
+    val pinyinMode: Boolean = true,
+    /** 已按下的数字，就是正在拼的拼音，如 6 4 表示 ni */
+    val pinyinDigits: String = "",
+    /** 当前数字串对应的候选字，拼音模式下一屏显示六个 */
+    val candidates: List<String> = emptyList(),
+    /** 候选光标，索引整个候选列表而不是当前页 */
+    val candidateIndex: Int = 0,
+    /** 命中的音节，只用于标题回显（64 → ni/mi） */
+    val pinyinSyllables: List<String> = emptyList(),
+
+    // ---- 真机信息 ----
+    val deviceInfo: DeviceInfo = DeviceInfo(),
+    val network: NetworkStatus = NetworkStatus(),
+    val storage: StorageStatus = StorageStatus(),
+    val aboutIndex: Int = 0,
+    /** 法律信息用一个开关切到纯文本页，省掉一个 Screen */
+    val aboutLegal: Boolean = false,
+    /** 恢复出厂需要按两次，第一次只上膛 */
+    val factoryArmed: Boolean = false
+) {
+    /** 信息与记事本共用一套输入法，正在编辑的正文按当前界面取 */
+    val draftText: String
+        get() = if (screen == Screen.NOTE_EDIT) noteDraft else messageText
+
+    /** 输入法当前模式，显示在标题栏右侧 */
+    val inputModeLabel: String
+        get() = if (pinyinMode) "拼音" else if (upperCase) "ABC" else "abc"
+
+    /** 拼音缓冲的标题：数字串 + 命中的音节，如「64 ni/mi」 */
+    val pinyinTitle: String
+        get() = if (pinyinDigits.isEmpty()) {
+            ""
+        } else if (pinyinSyllables.isEmpty()) {
+            pinyinDigits
+        } else {
+            pinyinDigits + " " + pinyinSyllables.joinToString("/")
+        }
+
+    /** 候选光标在第几页（每页六个） */
+    val candidatePage: Int
+        get() = candidateIndex / T9Pinyin.PAGE_SIZE
+
+    /** 候选一共几页；没有候选时为 0 */
+    val candidatePageCount: Int
+        get() = (candidates.size + T9Pinyin.PAGE_SIZE - 1) / T9Pinyin.PAGE_SIZE
+
+    /** 当前页要画的候选字 */
+    val visibleCandidates: List<String>
+        get() = candidates
+            .drop(candidatePage * T9Pinyin.PAGE_SIZE)
+            .take(T9Pinyin.PAGE_SIZE)
+
+    /** 光标在当前页内的位置，界面据此画反色方块 */
+    val candidateCursor: Int
+        get() = candidateIndex % T9Pinyin.PAGE_SIZE
+
+    /**
+     * 详情页当前这一位。
+     * 列表、详情页、拨号必须读同一个属性：之前详情页用过滤后的列表取下标、
+     * 拨号却用全量 contacts 取同一个下标，一搜索就会拨给列表里的另一个人。
+     */
+    val selectedContact: ContactEntry?
+        get() = visibleContacts.getOrNull(detailIndex)
+
+    /**
+     * 按当前搜索条件过滤后的联系人；cursor 与详情都基于这个列表。
+     *
+     * 两条命中路径：姓名原文包含（系统键盘直接打「张」）与 T9 索引/号码包含（按数字搜）。
+     * v1.1.0 之前只有后者，搜索框换成真实输入框之后，手打汉字也必须能搜到人。
+     */
+    val visibleContacts: List<ContactEntry>
+        get() = if (contactQuery.isEmpty()) {
+            contacts
+        } else {
+            contacts.filter {
+                it.name.contains(contactQuery, ignoreCase = true) ||
+                    ContactFilter.matches(it.searchDigits, it.number, contactQuery)
+            }
+        }
+
+    /**
+     * 图库总张数 = 系统相册里的照片 + 本次运行里拍的。
+     * 实拍排在后面：刚拍的那张在图库最末尾，不会把系统照片的序号整体推后。
+     */
+    val galleryCount: Int
+        get() = galleryItems.size + cameraShots.size
+
+    /** 按号码分组后的短信会话，每组最新的一条在前；会话之间按最新时间排序 */
+    val smsConversations: List<SmsConversation>
+        get() {
+            val groups = LinkedHashMap<String, MutableList<SmsEntry>>()
+            for (sms in smsMessages) {
+                val key = sms.address.ifBlank { "未知号码" }
+                groups.getOrPut(key) { ArrayList() }.add(sms)
+            }
+            return groups.map { (address, list) ->
+                SmsConversation(
+                    address = address,
+                    title = list.first().displayName ?: address,
+                    latest = list.first(),
+                    count = list.size
+                )
+            }.sortedByDescending { it.latest.dateMs }
+        }
+
+    /** 当前选中的会话 */
+    val selectedConversation: SmsConversation?
+        get() = smsConversations.getOrNull(smsIndex)
+
+    /** 按 T9 搜索条件过滤后的应用列表 */
+    val visibleAppList: List<AppInfo>
+        get() = if (appQuery.isEmpty()) {
+            appList
+        } else {
+            appList.filter {
+                it.searchDigits.contains(appQuery) || it.label.contains(appQuery, ignoreCase = true)
+            }
+        }
+
+    /** 列表里选中的那条短信 */
+    val selectedSms: SmsEntry?
+        get() = smsMessages.getOrNull(smsIndex)
+
+    /** 详情页正在看的那条短信 */
+    val detailedSms: SmsEntry?
+        get() = smsMessages.getOrNull(smsDetailIndex)
+
+    /** 详情页当前会话的全部短信，按时间从旧到新排列（聊天顺序） */
+    val detailThread: List<SmsEntry>
+        get() {
+            val sms = detailedSms ?: return emptyList()
+            val key = sms.address.ifBlank { "未知号码" }
+            return smsMessages.filter { it.address.ifBlank { "未知号码" } == key }
+                .sortedBy { it.dateMs }
+        }
+
+    /** 音乐列表按 T9 数字过滤后的歌曲 */
+    val visibleMusic: List<MediaItem>
+        get() = if (musicQuery.isEmpty()) {
+            musicTracks
+        } else {
+            musicTracks.filter {
+                it.name.contains(musicQuery, ignoreCase = true) ||
+                    ContactFilter.buildIndex(it.name).contains(musicQuery) ||
+                    ContactFilter.digitsOf(it.name).contains(musicQuery)
+            }
+        }
+
+    /**
+     * 列表里选中的歌曲。
+     * 必须读过滤后的列表：有搜索词时光标是「过滤结果里的第几行」，
+     * 用全量列表取同一个下标会指到另一首歌。
+     */
+    val selectedSong: MediaItem?
+        get() = visibleMusic.getOrNull(songIndex)
+
+    /** 正在播放的那一首；控制中心与播放页都读它，与列表光标无关 */
+    val playingSong: MediaItem?
+        get() = musicTracks.getOrNull(musicIndex)
+
+    /** 当前选中的视频 */
+    val selectedVideo: MediaItem?
+        get() = videos.getOrNull(videoIndex)
+
+    /** 当前选中的系统照片；选中实拍或空列表时为 null */
+    val selectedPhoto: MediaItem?
+        get() = galleryItems.getOrNull(galleryIndex)
+
+    /** 当前选中的是不是本次拍摄的那张 */
+    val selectedShot: Bitmap?
+        get() = cameraShots.getOrNull(galleryIndex - galleryItems.size)
+
+    /** 省电模式会强制压到最暗档，界面与遮罩都要读这个值 */
+    val effectiveBrightness: Int
+        get() = if (powerSaving) BRIGHTNESS_MIN else brightness
+
+    /** 振动开关的实际状态：省电模式下强制关闭，设置项呈灰不可改 */
+    val effectiveVibrate: Boolean
+        get() = vibrateEnabled && !powerSaving
+
+    /** 照片与媒体权限是否已给，三个媒体界面共用 */
+    val mediaReady: Boolean
+        get() = mediaPermission == PermissionState.GRANTED
+
+    /** 录音权限（RECORD_AUDIO）与媒体权限是两件事，独立判断 */
+    val recordReady: Boolean
+        get() = recorderPermission == PermissionState.GRANTED
+
+    /** 当前选中的录音；列表为空时为 null */
+    val selectedRecording: RecordingClip?
+        get() = recordings.getOrNull(recordingIndex)
+
+    /**
+     * 屏幕左下角软键文字。
+     * 规则：同一屏三个软键不许做同一件事，动作重复的位置一律留空；
+     * 空着不是漏画，是这一格真的没有独立动作（老式直板机的软键也常空一格）。
+     */
+    val leftSoftLabel: String
+        get() = when (screen) {
+            // 待机：左通知（下拉系统通知栏）、中菜单、右通讯录，三个方向各不相同
+            Screen.STANDBY -> "通知"
+            // 控制中心：左边这一格给设置，从面板一步就能去改铃声、亮度、字体
+            Screen.CONTROL_CENTER -> "设置"
+            // 主菜单左软键切换大图标 / 列表视图，这一格是本版新增的独立动作
+            Screen.MENU -> if (menuGridView) "列表" else "大图标"
+            // 列表类界面：中键就是「打开」，左键再写「选择」等于同一件事
+            Screen.TOOLS, Screen.SETTINGS, Screen.GAMES, Screen.MEDIA,
+            Screen.APP_LIST -> " "
+            Screen.DIAL -> "清空"
+            // 短信：列表页左软键写新短信，详情页左软键回复这一条
+            Screen.SMS_LIST -> "写短信"
+            Screen.SMS_DETAIL -> "回复"
+            // 短信的发送动作交给中键（OK 键更大更好按），左边不再重复
+            Screen.MESSAGE_COMPOSER -> " "
+            // 通讯录列表左软键 = 选项菜单（添加/编辑/删除）
+            Screen.CONTACTS -> if (permission == PermissionState.DENIED) "去设置" else "选项"
+            Screen.CONTACT_DETAIL -> "发短信"
+            Screen.CONTACT_EDIT -> "保存"
+            // 文件管理：左软键展开选项菜单（删除 / 新建文件夹 / 复制 / 粘贴）
+            Screen.FILE_MANAGER -> "选项"
+            Screen.STORAGE -> "清理"
+            Screen.CALCULATOR -> "清空"
+            Screen.CALENDAR -> " "
+            Screen.NOTE_LIST -> "新建"
+            Screen.NOTE_EDIT -> "清空"
+            Screen.STOPWATCH -> "重置"
+            Screen.UNIT_CONVERTER -> "清空"
+            Screen.SNAKE, Screen.TETRIS -> "重开"
+            // 三个媒体列表都要先有权限：没授权时左软键改口成「允许」，按下去先申请；
+            // 授权之后中键就是播放/查看，左边留空，不再重复一遍
+            Screen.MUSIC_LIST, Screen.VIDEO_LIST, Screen.GALLERY_LIST ->
+                if (mediaReady) " " else "允许"
+            // 录音页：左进列表、中开始/停止、右回上级，三个去向互不重叠
+            Screen.RECORDER -> "列表"
+            // 录音列表：左删除（二次确认）、中播放、右返回
+            Screen.RECORDER_LIST -> "删除"
+            Screen.VIDEO_PLAYER -> "外部"
+            // 相机左软键切换拍照/录像
+            Screen.CAMERA -> if (cameraVideoMode) "拍照模式" else "录像模式"
+            // 看图页：左软键把这张图交给系统图库看大图（App 内不再自己缩放）
+            Screen.GALLERY_VIEW -> "系统看图"
+            else -> " "
+        }
+
+    /** 屏幕右下角软键文字 */
+    val rightSoftLabel: String
+        get() = when (screen) {
+            // v1.1.0：输入界面的右软键统一是「退格」（删最后一个字符），不是整条清空
+            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT, Screen.CONTACT_EDIT -> "退格"
+            Screen.DIAL, Screen.CALCULATOR, Screen.UNIT_CONVERTER -> "删除"
+            // 搜索框同理：有搜索词时右软键退一格，空着时才是返回
+            Screen.CONTACTS -> if (contactQuery.isEmpty()) "返回" else "退格"
+            Screen.APP_LIST -> if (appQuery.isEmpty()) "返回" else "退格"
+            Screen.MUSIC_LIST -> if (musicQuery.isEmpty()) "返回" else "退格"
+            // 待机时右软键是通讯录入口，这是本阶段新增的快捷方式
+            Screen.STANDBY -> "通讯录"
+            else -> "返回"
+        }
+
+    /**
+     * 屏幕底部中间那一格软键文字，对应键盘中央的 OK 键。
+     * 只描述「按下去会发生什么」，不写按键名，避免和左/右软键重复。
+     */
+    val centerSoftLabel: String
+        get() = when (screen) {
+            Screen.STANDBY -> "菜单"
+            Screen.MENU, Screen.TOOLS, Screen.SETTINGS, Screen.GAMES, Screen.MEDIA -> "打开"
+            Screen.FILE_MANAGER -> "打开"
+            Screen.DIAL -> "拨号"
+            Screen.SMS_LIST -> "查看"
+            Screen.MESSAGE_COMPOSER -> "发送"
+            Screen.CONTACTS -> "详情"
+            Screen.CONTACT_DETAIL, Screen.CALL_LOG -> "拨号"
+            Screen.CONTACT_EDIT -> "切换"
+            Screen.APP_LIST -> "打开"
+            Screen.NOTE_LIST -> "查看"
+            Screen.NOTE_EDIT -> "保存"
+            Screen.CALCULATOR -> "等于"
+            Screen.CALENDAR -> "今天"
+            Screen.STOPWATCH -> "计时"
+            Screen.ALARM -> "开关"
+            Screen.SNAKE -> "暂停"
+            Screen.TETRIS -> "旋转"
+            Screen.MUSIC_LIST, Screen.VIDEO_LIST -> "播放"
+            // 播放器里中键是开关，标签跟着实际状态走，避免「显示播放其实在暂停」
+            Screen.MUSIC_PLAYER -> if (musicPlaying) "暂停" else "播放"
+            Screen.VIDEO_PLAYER -> if (videoPlaying) "暂停" else "播放"
+            Screen.RECORDER_LIST -> if (recordingPlaying >= 0) "停止" else "播放"
+            Screen.RECORDER -> if (recorderRunning) "停止" else "开始"
+            // 相机确认键：拍照 / 开始录像 / 停止录像
+            Screen.CAMERA -> if (!cameraVideoMode) "拍照"
+                else if (cameraRecording) "停止录像" else "开始录像"
+            Screen.GALLERY_LIST -> if (galleryInFolder) "查看" else "打开"
+            Screen.STORAGE -> "执行"
+            Screen.ABOUT -> "确认"
+            Screen.SETTINGS_SOUND, Screen.SETTINGS_PROFILE,
+            Screen.SETTINGS_NETWORK, Screen.SETTINGS_BATTERY -> "切换"
+            // 语音播报页：第一行是开关，第二行只读状态
+            Screen.SETTINGS_TTS -> if (ttsIndex == 0) "开关" else " "
+            // 无障碍页三行里只有后两行是动作，第一行是只读状态
+            Screen.SETTINGS_ACCESSIBILITY -> if (accessibilityIndex == 0) " " else "执行"
+            // 更新日志只读：中键不给假动作
+            Screen.SETTINGS_CHANGELOG -> " "
+            Screen.CONTROL_CENTER -> "开关"
+            // 看图页中键 = 交给系统图库看大图；单位换算、短信详情没有确认动作
+            Screen.GALLERY_VIEW -> "系统看图"
+            Screen.UNIT_CONVERTER, Screen.SMS_DETAIL -> " "
+            // 显示设置只有最后一行（选择壁纸）的 OK 有动作，标签跟着这一行走
+            Screen.SETTINGS_DISPLAY -> if (displayIndex == 3) "选图" else " "
+            else -> "确认"
+        }
+}

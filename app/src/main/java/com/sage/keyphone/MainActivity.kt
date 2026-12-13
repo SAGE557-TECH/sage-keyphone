@@ -1,0 +1,332 @@
+package com.sage.keyphone
+
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.sage.keyphone.logic.PhoneViewModel
+import com.sage.keyphone.ui.PhoneScreen
+import com.sage.keyphone.ui.onboarding.FullScreenPermissionGuide
+import com.sage.keyphone.ui.theme.RetroPhoneTheme
+import com.sage.keyphone.util.PermissionManager
+import com.sage.keyphone.util.SystemIntents
+import com.sage.keyphone.util.TTSManager
+
+/**
+ * 唯一 Activity。竖屏锁定在 Manifest 里声明，界面全由 Compose 绘制。
+ * 权限申请与系统文件选择器必须挂在 Activity 的生命周期上，所以由这里注册，
+ * 再把入口以 lambda 交给界面。
+ *
+ * 首次启动（或恢复出厂设置之后）先渲染全屏触控引导，
+ * 引导走完才渲染按键机界面；两者互斥，不会同时出现键盘。
+ */
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: PhoneViewModel by viewModels()
+
+    // ---------------------------------------------------------------- 物理绿/红键
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var redLongPressFired = false
+    private val redLongPress = Runnable {
+        redLongPressFired = true
+        finish()
+    }
+
+    /**
+     * 物理拨号键 / 挂断键：绿键统一交给 ViewModel 的全局逻辑；
+     * 红键短按 = onRedKey（编辑态返回、其它界面回主页），长按 = 退出应用。
+     * 引导阶段（全屏触控）不接管物理键，避免干扰引导流程。
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (onboardingDone) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_CALL -> {
+                    viewModel.onGreenKey()
+                    return true
+                }
+                KeyEvent.KEYCODE_ENDCALL -> {
+                    if (event?.repeatCount == 0) {
+                        redLongPressFired = false
+                        mainHandler.postDelayed(redLongPress, RED_LONG_PRESS_MS)
+                    }
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (onboardingDone && keyCode == KeyEvent.KEYCODE_ENDCALL) {
+            mainHandler.removeCallbacks(redLongPress)
+            if (!redLongPressFired) viewModel.onRedKey()
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    // ---------------------------------------------------------------- 引导状态
+    // 引导进度放这里而不是 Composable 内部：权限结果回调与 onResume 都发生在 Activity 侧，
+    // 状态放在同一处，这些回调才能直接推进步骤。
+
+    /** 引导是否已完成；false 时渲染全屏引导，true 时渲染按键机 */
+    private var onboardingDone by mutableStateOf(false)
+
+    private var guideStep by mutableStateOf(PermissionManager.Step.WELCOME)
+
+    /** 引导页上的提示文字（权限被拒等） */
+    private var guideNotice by mutableStateOf("")
+
+    /**
+     * 引导最后一页的「语音播报」开关。
+     * 与设置页共用同一个偏好键（PermissionManager.KEY_TTS_ENABLED），
+     * 这样在引导里打开之后，进到界面立刻就是开的，不用再去设置里点一次。
+     */
+    private var ttsOn by mutableStateOf(false)
+
+    /** 引导页语音开关：落盘 + 当场初始化 / 释放引擎，与设置页行为一致 */
+    private fun onToggleTts() {
+        val next = !ttsOn
+        ttsOn = next
+        PermissionManager.setTtsEnabled(this, next)
+        TTSManager.setEnabled(this, next)
+        if (next) TTSManager.speak("语音播报已开启")
+    }
+
+    /** 引导页「一键允许」：申请全部运行时权限，结果回来后无论允许与否都进入下一步 */
+    private val guidePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            if (result.values.any { !it }) {
+                guideNotice = "部分权限未允许，可在系统设置里补开"
+            }
+            advanceGuide()
+        }
+
+    private val contactsPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel.onContactsPermissionResult(granted)
+        }
+
+    /** 只给「直接拨号」开关用；关闭时永远不会走到这里 */
+    private val callPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel.onCallPermissionResult(granted)
+        }
+
+    /**
+     * 媒体界面里临时发现没权限时的申请入口（引导阶段走的是 guidePermissionLauncher）。
+     * 三个权限一次申请，任一允许都算给了——Android 13 起允许用户只开图片或只开音乐。
+     */
+    private val mediaPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            viewModel.onMediaPermissionResult(result.values.any { it })
+        }
+
+    /** 录音是单个权限，和媒体那组分开申请：用户可能只想给麦克风不想给相册 */
+    private val recordPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel.onRecordPermissionResult(granted)
+        }
+
+    /**
+     * 通知权限：只影响通知栏能不能显示音乐控制，拒绝也照常后台播放，
+     * 所以给它单独一路，不塞进首次引导。
+     */
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel.onNotificationPermissionResult(granted)
+        }
+
+    /** 读短信权限：短信箱只读，不涉及发送 */
+    private val smsPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel.onSmsPermissionResult(granted)
+        }
+
+    /**
+     * 系统文件选择器在 v1.2.0 已随「设置-文件管理」一起退场：
+     * 现在是真的文件管理器，直接浏览目录，不再需要把文件「导入」成一行名字。
+     */
+
+    /** CameraX 需要 CAMERA 运行时权限；相机页发现没给时由这里申请 */
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel.onCameraPermissionResult(granted)
+        }
+
+    /** 壁纸选择器：GetContent 拿到 Uri 交给 ViewModel 持久化，不复制文件 */
+    private val wallpaperPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+            viewModel.onWallpaperPicked(uri)
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        applyImmersiveMode()
+        // 每次启动都读一次：全新安装为 false，恢复出厂设置之后也会回到 false
+        onboardingDone = PermissionManager.isOnboardingCompleted(this)
+        // 引导页的语音开关要和上次的选择保持一致，否则看着是关的、其实引擎已经开着
+        ttsOn = PermissionManager.isTtsEnabled(this)
+        // 引导还没走完就被系统重建（改字体大小、切深色模式、进程被回收）时接着上一步走，
+        // 否则老人会被打回第一步重来一遍
+        restoreGuideState(savedInstanceState)
+        setContent {
+            RetroPhoneTheme {
+                if (onboardingDone) {
+                    PhoneScreen(
+                        viewModel = viewModel,
+                        requestContactsPermission = {
+                            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                        },
+                        requestCallPermission = {
+                            callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+                        },
+                        requestMediaPermission = {
+                            mediaPermissionLauncher.launch(PermissionManager.mediaPermissions())
+                        },
+                        requestRecordPermission = {
+                            recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        requestSmsPermission = {
+                            smsPermissionLauncher.launch(Manifest.permission.READ_SMS)
+                        },
+                        requestNotificationPermission = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationPermissionLauncher.launch(
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                )
+                            }
+                        },
+                        requestCameraPermission = {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        },
+                        openWallpaperPicker = { wallpaperPickerLauncher.launch("image/*") }
+                    )
+                } else {
+                    FullScreenPermissionGuide(
+                        step = guideStep,
+                        notice = guideNotice,
+                        onPrimaryClick = ::onGuidePrimaryClick,
+                        onBack = ::stepBackGuide,
+                        // 引导最后一页的可选入口：无障碍只能去系统设置里勾，这里只负责跳过去
+                        onOpenAccessibilitySettings = {
+                            SystemIntents.openAccessibilitySettings(this)
+                        },
+                        ttsEnabled = ttsOn,
+                        onToggleTts = ::onToggleTts
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * 无边到边 + 系统状态栏常显（v1.2.1）。
+     *
+     * v1.2.0 里要删的是 App 自己画的那条模拟状态栏（时间/信号/电量），结果把真实的系统状态栏
+     * 也一起 hide 了，顶部彻底空白，老人反而看不到时间、电量和漏接来电。现在系统栏照常显示，
+     * 只把内容铺到栏后面（setDecorFitsSystemWindows(false)），屏内用 safeDrawingPadding 避让。
+     *
+     * 机身与引导页都是深色底（#17191C / #0B0D0F），所以状态栏用深色底 + 白色图标，
+     * 栏和机身连成一片，看起来就是按键机的额头与下巴，不会多出一条白条。
+     */
+    private fun applyImmersiveMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            show(WindowInsetsCompat.Type.systemBars())
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 切到后台时把正在进行的录音收尾，否则系统静音麦克风，录出来是一段空白
+        viewModel.onHostStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 用户可能刚从系统设置页返回，此时权限状态已变化，需要重新核对
+        viewModel.onHostResume()
+        // 从最近任务、其它应用回到本应用时，系统栏可能被别的页面改过深浅色，再对齐一次
+        applyImmersiveMode()
+    }
+
+    override fun onDestroy() {
+        // 语音引擎是系统服务，Activity 没了还留着会一直占着音频焦点
+        TTSManager.shutdown()
+        super.onDestroy()
+    }
+
+    /** 引导页大按钮：欢迎/政策/特色只是推进，权限页申请权限，完成页收尾 */
+    private fun onGuidePrimaryClick() {
+        when (guideStep) {
+            PermissionManager.Step.PERMISSIONS -> {
+                guideNotice = ""
+                guidePermissionLauncher.launch(PermissionManager.allRuntimePermissions())
+            }
+            PermissionManager.Step.FINISH -> {
+                PermissionManager.setOnboardingCompleted(this, true)
+                onboardingDone = true
+                // 引导期间用户可能已经给了权限，回到前台再核对一次，通讯录不会停在未授权
+                viewModel.onHostResume()
+            }
+            else -> advanceGuide()
+        }
+    }
+
+    /** 进入下一步，并把上一步留下的提示清掉 */
+    private fun advanceGuide() {
+        guideStep = PermissionManager.next(guideStep)
+        guideNotice = ""
+    }
+
+    /**
+     * 系统返回键：退一步而不是退出应用。
+     * 第一步没有上一步，这里什么都不做——引导没走完就退出，下次还是从头开始，
+     * 对老人来说等于白走一遍。
+     */
+    private fun stepBackGuide() {
+        val previous = PermissionManager.previous(guideStep) ?: return
+        guideStep = previous
+        guideNotice = ""
+    }
+
+    /** 重建时把引导进度接回来；正常首次启动 savedInstanceState 为 null */
+    private fun restoreGuideState(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null || onboardingDone) return
+        val saved = savedInstanceState.getString(STATE_GUIDE_STEP)
+        guideStep = PermissionManager.Step.values()
+            .firstOrNull { it.name == saved }
+            ?: PermissionManager.Step.WELCOME
+        guideNotice = savedInstanceState.getString(STATE_GUIDE_NOTICE).orEmpty()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // 只存引导进度；是否已完成的标记在 SharedPreferences 里，由 PermissionManager 负责
+        outState.putString(STATE_GUIDE_STEP, guideStep.name)
+        outState.putString(STATE_GUIDE_NOTICE, guideNotice)
+    }
+
+    private companion object {
+        const val RED_LONG_PRESS_MS = 800L
+        const val STATE_GUIDE_STEP = "guide_step"
+        const val STATE_GUIDE_NOTICE = "guide_notice"
+    }
+}

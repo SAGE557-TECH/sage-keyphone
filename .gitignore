@@ -1,0 +1,32 @@
+# Gradle / Android 构建产物
+.gradle/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# 本机配置（SDK 路径、签名口令），不入库
+local.properties
+keystore.properties
+
+# 签名证书与私钥：绝不入库。
+# 仓库只保留导出的公钥证书 docs/signing/*.pem，用于校验 APK 来源。
+app/keystore/
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# 日志与临时文件
+*.log
+*.hprof
+
+# 归档的 APK（二进制产物，不入库；每次构建从 app/build/outputs 取）
+dist/
+
+# 开发过程截图（本地素材，不随仓库分发；README 用的展示图在 docs/screenshots/）
+shots/

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    文件管理器把文件交给别的应用打开时，必须走 FileProvider（Android 7 起禁止 file:// 外传）。
+    这里按「用户可能点开的目录」逐条声明，不写 root-path：
+    root-path 会把应用私有目录一并暴露出去，而这些路径已经足够覆盖
+    共享存储、应用专属外部目录、内部 files 与 cache 四处。
+-->
+<paths>
+    <external-path name="shared" path="." />
+    <external-files-path name="app_external" path="." />
+    <files-path name="app_files" path="." />
+    <cache-path name="app_cache" path="." />
+</paths>

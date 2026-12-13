@@ -1,0 +1,225 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 拨号：默认只走 ACTION_DIAL；CALL_PHONE 仅供「直接拨号」开启后运行时申请 -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!--
+        以下三项由首次启动的全屏触控引导申请：
+        通话记录、照片与媒体（Android 13 起图片/视频/音频分开申请，之前用读外部存储）。
+        READ_EXTERNAL_STORAGE 加 maxSdkVersion=32：33 及以上不再需要它，
+        留着反而会让系统按旧版存储模型提示用户。
+
+        这几项当前只被「图库/音乐/视频」的界面模拟与后续接入系统媒体库预留使用：
+        视频外部播放已改为真查 MediaStore（见 SystemIntents.openVideo），
+        通话记录与相册的系统读取按产品规划在后面接，申请入口先随引导走完，
+        不再让老人在后续版本里被二次弹窗打断。
+    -->
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <!-- v1.0.0：相机能力（CameraX 预览/拍照），无摄像头设备可正常安装 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!--
+        Android 14 的「部分照片访问」：声明它，系统才会在授权框里给用户
+        「只选几张照片」这个选项；不声明就只能全部允许或全部拒绝。
+    -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <!--
+        ACCESS_NETWORK_STATE 是普通权限（安装即授予、不弹窗），
+        网络与连接页读取 Wi-Fi / 移动数据状态必须声明它，否则 ConnectivityManager 会抛 SecurityException。
+        BLUETOOTH 是老版本的普通权限（同样不弹窗），只用于 Android 11 及以下判断
+        「蓝牙上有没有连着设备」，状态栏据此决定是否显示蓝牙图标；
+        Android 12 起那个接口要运行时权限 BLUETOOTH_CONNECT，本应用不申请，
+        改用 AudioManager 的音频输出判断（同样不需要权限），所以这里用 maxSdkVersion 封顶。
+    -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <!--
+        控制中心「静音」要改铃声模式。这是普通权限，安装即授予；
+        但 Android 6 起改铃声还需要用户手动授予「勿扰访问」，那一层由界面引导跳转。
+    -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!--
+        录音：录到应用自己的外部目录，不需要任何存储权限，只要麦克风这一项。
+        只在录音页按「开始」时才申请，不在首次引导里强行弹框。
+    -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!--
+        后台播放音乐：播放器放在前台服务里，进程才不会被系统在后台回收。
+        Android 14 起前台服务必须声明类型，mediaPlayback 对应的运行时权限也必须在清单里，
+        否则 startForeground 直接抛 MissingForegroundServiceTypeException。
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!--
+        WAKE_LOCK 只为播放期间的局部唤醒锁：熄屏后 CPU 一睡，MediaPlayer 的解码就断了。
+        只锁屏幕熄灭这段时间，播放暂停即释放，不会常驻耗电。
+    -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Android 13 起通知要用户授权才显示；拒绝也能后台放歌，只是通知栏没有控制 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!--
+        短信只看不发：业务上只读收件箱（Telephony.Sms.Inbox），需要 READ_SMS。
+        发真实短信必须成为系统默认短信应用，本应用不做，所以没有 SEND_SMS；
+        「写短信」仍是模拟，界面上也写明是模拟发送。
+    -->
+    <uses-permission android:name="android.permission.READ_SMS" />
+
+    <!--
+        文件管理要真的能删除 / 新建 / 复制外部存储里的东西。
+        Android 11 起分区存储把共享目录锁成只读，普通权限只能列目录不能写；
+        要写就只能申请「所有文件访问」，由用户在系统设置里单独授权，
+        所以它是特殊权限（不是运行时弹窗），文件管理器首次进入时引导跳转。
+    -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
+    <!-- 无电话硬件的平板/车机同样可以安装 -->
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+
+    <!-- Android 11+ 包可见性：保证能解析到系统拨号盘 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+            <data android:scheme="tel" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.CALL" />
+            <data android:scheme="tel" />
+        </intent>
+        <!--
+            待机下方向键里的三个常用应用，按包名启动。
+            Android 11 起查询别的应用要在这里声明，否则 getLaunchIntentForPackage 一律返回 null，
+            即使微信就装在机器上也会被判成「未安装」。只列这三个包名，不申请 QUERY_ALL_PACKAGES。
+        -->
+        <package android:name="com.tencent.mm" />
+        <package android:name="com.eg.android.AlipayGphone" />
+        <package android:name="com.ss.android.ugc.aweme" />
+        <!--
+            通知中心要把包名换成应用名（com.mihoyo.hyperion → 星穹铁道）。
+            不声明这一条，Android 11 起 getApplicationLabel 查不到别人的应用，
+            列表里就会直接显示一串包名，老人根本认不出是谁发的。
+            只声明「带启动图标的桌面应用」这一类，不申请 QUERY_ALL_PACKAGES。
+        -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+
+        <!--
+            v1.2.0 语音播报：TextToSpeech 靠这条隐式 Intent 找系统语音引擎。
+            Android 11 起不声明包可见性，upsidedown 就查不到已安装的 TTS 引擎，
+            初始化会直接失败，听起来就像「本机没有语音引擎」。
+        -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.RetroPhone">
+
+        <!-- 单 Activity + 竖屏锁定；状态全在 ViewModel，重建不丢 -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+            <!--
+                v1.1.0：同时声明 LAUNCHER 与 HOME。
+                HOME + DEFAULT 让本应用出现在「默认桌面」候选列表里——按键机用户可以把整台机器
+                变成一台真正的按键机；不设为主桌面时，这一条对启动方式没有任何影响。
+                两个 category 放在同一个 filter 里，桌面图标与 Home 键走的是同一个入口。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            音乐前台服务：让歌在退出界面、熄屏之后继续放。
+            exported=false —— 只由本应用拉起；foregroundServiceType 必须是 mediaPlayback，
+            系统据此允许它在后台长时间运行，也据此在 Android 14 上校验权限。
+        -->
+        <service
+            android:name=".service.MusicService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!--
+            通知读取服务：只有用户在「通知使用权」里勾选后系统才会绑定它。
+            BIND_NOTIFICATION_LISTENER_SERVICE 是系统级权限，第三方应用拿不到，
+            因此这里声明它等于声明「只有系统能绑我」。
+        -->
+        <service
+            android:name=".service.RetroNotificationService"
+            android:label="SAGE 按键机 通知读取"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!--
+            v1.2.0 文件管理器：把用户点开的文件交给系统应用打开。
+            FileProvider 只授予一次性读权限，不暴露写；路径白名单在 res/xml/file_paths.xml。
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!--
+            v1.1.0 无障碍服务：唯一用途是待机下拉通知栏（v1.2.0）与红键打开最近任务。
+            BIND_ACCESSIBILITY_SERVICE 是系统级权限，第三方应用拿不到，等于声明「只有系统能绑我」。
+            配置在 res/xml/sage_accessibility_service.xml，其中明确 canRetrieveWindowContent=false。
+        -->
+        <service
+            android:name=".service.SageAccessibilityService"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/sage_accessibility_service" />
+        </service>
+    </application>
+
+</manifest>

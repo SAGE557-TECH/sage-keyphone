@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        深色机身主题：无标题栏，系统栏背景与机身同色（#17191C）。
+        v1.2.1 起系统状态栏 / 导航栏常显，图标为白色，栏底与机身边缘连成一片，
+        不会像纯黑条那样在屏幕上方多出一块割裂感；屏内内容用 safeDrawingPadding 避让。
+    -->
+    <style name="Theme.RetroPhone" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF17191C</item>
+        <item name="android:statusBarColor">#FF17191C</item>
+        <item name="android:navigationBarColor">#FF17191C</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    </style>
+</resources>

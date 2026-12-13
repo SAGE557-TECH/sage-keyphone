@@ -1,0 +1,59 @@
+package com.sage.keyphone.ui.tools
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.sage.keyphone.ui.theme.lcdSp
+import com.sage.keyphone.logic.UiState
+import com.sage.keyphone.logic.formatStopwatch
+import com.sage.keyphone.logic.stopwatchElapsed
+import com.sage.keyphone.ui.Mono
+import com.sage.keyphone.ui.theme.ScreenDim
+import com.sage.keyphone.ui.theme.ScreenInk
+import kotlinx.coroutines.delay
+
+/** 秒表：50ms 刷新一次显示。运行中才起协程，暂停即取消，避免后台空转 */
+@Composable
+fun StopwatchScreen(ui: UiState) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(ui.stopwatchRunning) {
+        while (ui.stopwatchRunning) {
+            now = System.currentTimeMillis()
+            delay(50L)
+        }
+    }
+    val elapsed = stopwatchElapsed(
+        baseMs = ui.stopwatchBaseMs,
+        startedAt = ui.stopwatchStartedAt,
+        running = ui.stopwatchRunning,
+        now = now
+    )
+    val status = when {
+        ui.stopwatchRunning -> "计时中"
+        elapsed > 0L -> "已暂停"
+        else -> "待开始"
+    }
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Mono("秒表", lcdSp(10f), ScreenDim)
+        Spacer(Modifier.height(10.dp))
+        Mono(formatStopwatch(elapsed), lcdSp(32f), ScreenInk, FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Mono(status, lcdSp(9f), ScreenDim)
+    }
+}

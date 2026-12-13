@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    无障碍服务声明：只申请「执行全局操作」这一件事。
+
+    canRetrieveWindowContent=false —— 本服务不读任何界面节点，也就要不到别人的窗口内容；
+    accessibilityEventTypes 只留窗口状态变化，够系统绑定用，不订阅文字/输入事件。
+    这样在系统设置里看到的说明与这里一致：它只是替用户按一下「最近任务」。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/accessibility_service_description"
+    android:notificationTimeout="100"
+    android:settingsActivity="com.sage.keyphone.MainActivity" />

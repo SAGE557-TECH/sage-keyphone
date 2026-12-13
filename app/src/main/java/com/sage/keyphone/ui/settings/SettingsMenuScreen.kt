@@ -1,0 +1,70 @@
+package com.sage.keyphone.ui.settings
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.sage.keyphone.logic.Changelog
+import com.sage.keyphone.logic.SCREEN_TIMEOUT_LABELS
+import com.sage.keyphone.logic.SETTING_CATEGORIES
+import com.sage.keyphone.logic.UiState
+import com.sage.keyphone.ui.EvenList
+import com.sage.keyphone.ui.ValueRow
+import com.sage.keyphone.ui.Mono
+import com.sage.keyphone.ui.onOff
+import com.sage.keyphone.ui.theme.ScreenDim
+import com.sage.keyphone.ui.theme.lcdSp
+
+/**
+ * 设置分类列表。每个分类下是独立界面，避免把所有开关堆在一页里。
+ * 右侧摘要直接显示当前取值，不进子页也能看到状态。
+ */
+@Composable
+fun SettingsMenuScreen(ui: UiState) {
+    Column(Modifier.fillMaxSize()) {
+        Mono("设置", lcdSp(11f), ScreenDim)
+        Spacer(Modifier.height(4.dp))
+        EvenList(
+            itemCount = SETTING_CATEGORIES.size,
+            selectedIndex = ui.settingsIndex,
+            modifier = Modifier.weight(1f)
+        ) { index, slot ->
+            ValueRow(
+                title = SETTING_CATEGORIES[index],
+                value = settingCategorySummary(index, ui),
+                selected = index == ui.settingsIndex,
+                modifier = slot
+            )
+        }
+    }
+}
+
+private fun settingCategorySummary(index: Int, ui: UiState): String = when (index) {
+    0 -> "音${onOff(ui.soundEnabled)}  振${onOff(ui.effectiveVibrate)}"
+    1 -> ui.profile.label
+    2 -> "亮度${ui.effectiveBrightness}  ${SCREEN_TIMEOUT_LABELS[ui.timeoutIndex]}"
+    3 -> "WiFi ${if (ui.network.wifiConnected) "已连" else "未连"}"
+    4 -> {
+        // 读不到电量时说「--」，不显示一个不存在的数字
+        val percent = if (ui.batteryPercent >= 0) "${ui.batteryPercent}%" else "--"
+        if (ui.powerSaving) "省电中  $percent" else "电量 $percent"
+    }
+    // v1.2.0 新增：语音播报总开关，一眼看出开没开
+    5 -> onOff(ui.ttsEnabled)
+    // 存储与关于从主菜单下沉到这里，摘要仍然直接给最有用的那一项
+    6 -> {
+        val freeGb = ui.storage.availableBytes / 1024.0 / 1024.0 / 1024.0
+        "可用 " + String.format(java.util.Locale.US, "%.1fG", freeGb)
+    }
+    7 -> Changelog.currentVersion
+    // 无障碍摘要要能一眼看出「开了没有」，待机下方向键能不能拉通知全看这一项
+    8 -> when {
+        ui.accessibilityConnected -> "已开启"
+        ui.accessibilityEnabled -> "未连接"
+        else -> "未开启"
+    }
+    else -> Changelog.currentVersion
+}
