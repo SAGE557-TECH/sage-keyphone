@@ -275,7 +275,7 @@ printf '\n  SHA-256：\n'
 
 # ---------------------------------------------------------------- 后续步骤
 
-step "接下来手动完成四步（脚本不代做）"
+step "接下来手动完成五步（脚本不代做）"
 
 cat <<EOF
   1) 提交
@@ -292,6 +292,11 @@ cat <<EOF
   4) GitHub Release（显式写文件名，不要通配）
        POST /repos/<owner>/<repo>/releases            tag_name=$TAG
        POST .../releases/<id>/assets?name=$OUT_NAME   （上传 dist/$OUT_NAME）
+
+  5) 国内网盘（国内用户的主要下载渠道，不能省；由发布者手动上传，工具链不参与）
+       把 dist/$OUT_NAME 传上去，链接与提取码见 README「下载」
+       用「文件夹分享」而不是单文件分享，链接才会跨版本保持不变
+       传完自己下一次，核对 SHA-256
 EOF
 
 printf '\n\033[32m构建与校验全部通过，包已在 dist/。\033[0m\n'

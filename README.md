@@ -10,6 +10,18 @@
 - 当前版本：**v1.0.0**（versionCode 100）
 - 最低版本：Android 7.0（API 24），目标版本：Android 14（API 34）
 
+## 下载
+
+| 渠道 | 地址 | 说明 |
+| --- | --- | --- |
+| **国内网盘（推荐）** | <https://wwaxv.lanzouc.com/b01jtmoqpi>　提取码 `1cfu` | 免登录、国内直连，不必访问 GitHub |
+| GitHub Releases | [v1.0.0](https://github.com/SAGE557-TECH/sage-keyphone/releases/tag/v1.0.0) | 能直连 GitHub 时使用 |
+
+- 网盘里有两个包：装 **`SAGE-keyphone-v1.0.0-release.apk`**（4.6 MB）即可，
+  `-debug.apk` 只是留给调试用，两者签名不同、不能互相覆盖安装。
+- 两个渠道的 APK 内容完全一致，都可以用本页「签名说明」里的 SHA-256 与证书指纹核验。
+- 网盘链接若失效，以 GitHub Releases 为准 —— 仓库本身不存放 APK（`dist/` 在 `.gitignore` 中）。
+
 | 待机 | 主菜单 · 大图标 | 主菜单 · 列表 |
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/01-standby.png" width="230"> | <img src="docs/screenshots/02-menu-grid.png" width="230"> | <img src="docs/screenshots/03-menu-list.png" width="230"> |
