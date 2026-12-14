@@ -59,6 +59,38 @@
 
 ## 3. 执行流程
 
+### 3.0 候选区与归档（v1.3.0 起）
+
+```
+dist/
+  candidate/                     ← 脚本产出，**未经真机验收**
+  SAGE-keyphone-vX-release.apk   ← 验收通过后提升，可上传 Release / 网盘
+  _archive/                      ← 历史版本、同版本旧包，回滚用
+```
+
+**为什么要有候选区**：构建成功、签名指纹正确、装上去能开，这三项全过也**不代表能发布**。
+v1.3.0 第一版包三项全过，但一设壁纸就崩（HARDWARE 位图不支持 `getPixels`）。
+如果当时构建完直接发布，用户拿到的就是一个必崩版本，而且已经进了网盘和 Release，
+撤回来还要重新打包、重新通知。
+
+所以流程是两步：
+
+```bash
+./scripts/release.sh            # ① 构建进 dist/candidate，正式区一个字节都不动
+                                #    → 真机验收：相机拍照、设置壁纸、返回路径、主页按键
+./scripts/release.sh --promote  # ② 验收通过后才移入正式区；同名旧包自动归档到 _archive
+```
+
+发现问题的处理：
+
+| 情况 | 做法 |
+| --- | --- |
+| 候选包有 bug | 直接重跑 `./scripts/release.sh`，覆盖候选区；正式区没被污染 |
+| 已提升但还没上传 | 把 `dist/` 里那份删掉即可（`_archive` 里的旧包还在） |
+| 已经上传了才发现 | 立即按上一版回滚：从 `_archive/` 取旧包重新上传，并在 Release 里说明 |
+
+**验收入口**：`HANDOFF.md §7` 的清单，重点是相机、壁纸、文件管理返回、主页按键。
+
 ```
 1/6 读取版本号          ← 从 build.gradle.kts 解析
 2/6 检查 tag 是否已存在  ← 本地 refs/tags + 远程 ls-remote
@@ -70,7 +102,7 @@
 ────────────────────────────
 产物复查                ← aapt 版本号 + apksigner 指纹 vs 公钥证书
 ────────────────────────────  任一失败 → 退出，不归档
-归档 dist               ← 复制 + sha256sum
+归档 dist/candidate     ← 复制 + sha256sum（正式区不动）
 打印后续五步
 ```
 
@@ -180,7 +212,8 @@ export ANDROID_HOME=/opt/android-sdk
 | 环节 | 由谁做 | 产出 |
 | --- | --- | --- |
 | 改版本号、CHANGELOG、应用内更新日志 | 开发（AI 可代做） | `app/build.gradle.kts`、`CHANGELOG.md`、`logic/Changelog.kt` |
-| 构建 + 校验 + 归档 | `scripts/release.sh` | `dist/*.apk` + SHA-256 |
+| 构建 + 校验 + 归档候选 | `scripts/release.sh` | `dist/candidate/*.apk` + SHA-256 |
+| **真机验收** | **维护者** | 通过后 `--promote` 进正式区 |
 | commit / tag / push | 维护者确认后执行 | 版本库 |
 | **GitHub Release** | **维护者手动（网页）** | Release 页面 |
 | **国内网盘** | **维护者手动** | 网盘目录 |

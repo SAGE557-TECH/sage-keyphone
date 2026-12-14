@@ -118,6 +118,8 @@ adb shell "cat /sdcard/ui.xml" | tr '<' '\n' | grep -oE 'text="[^"]*"[^/]*bounds
 > 完整操作手册见 **[docs/RELEASE.md](docs/RELEASE.md)**：参数说明、七项校验的失败原因与修法、
 > 首发/补丁/只出包/无证书/CI 五种场景、故障速查表。这一节只保留最必要的部分。
 
+**构建产物先进 `dist/candidate/`，真机验收过了再 `--promote` 进正式区**——构建成功不代表能发布（v1.3.0 第一版就是构建全过、设壁纸必崩）。
+
 **别手敲命令，用 `scripts/release.sh`。** 它把「校验 → 构建 → 复查 → 归档」串起来，
 任何一项不过就直接退出、不产出包：
 

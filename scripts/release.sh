@@ -6,6 +6,7 @@
 #   ./scripts/release.sh                # 校验 + 构建 release + 归档 dist + 打印后续步骤
 #   ./scripts/release.sh --dry-run      # 只做校验，不构建（改完版本号先跑这个）
 #   ./scripts/release.sh --allow-unsigned  # 没有 keystore.properties 时也继续（产出未签名包）
+#   ./scripts/release.sh --promote      # 把 dist/candidate 里的候选包提升为正式包（验收通过后再跑）
 #
 # 它只做「校验 + 构建 + 归档」，**不会**自动 commit / tag / push / 建 Release。
 # 版本控制动作留给人确认，避免脚本一时手快把没检查过的包推上去。
@@ -30,10 +31,12 @@ cd "$ROOT" || { echo "进不了项目根目录"; exit 1; }
 
 DRY_RUN=0
 ALLOW_UNSIGNED=0
+PROMOTE=0
 for arg in "$@"; do
     case "$arg" in
         --dry-run)        DRY_RUN=1 ;;
         --allow-unsigned) ALLOW_UNSIGNED=1 ;;
+        --promote)        PROMOTE=1 ;;
         -h|--help)
             sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
@@ -46,6 +49,39 @@ ok()   { printf '  \033[32m✓\033[0m %s\n' "$1"; }
 bad()  { printf '  \033[31m✗\033[0m %s\n' "$1"; FAIL=$((FAIL + 1)); }
 warn() { printf '  \033[33m!\033[0m %s\n' "$1"; }
 step() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+
+# ---------------------------------------------------------------- 0. 提升候选包
+# 「构建成功 ≠ 可以发布」：第一版 v1.3.0 包构建、安装、签名全对，
+# 但一设壁纸就崩溃。所以构建产物先落在 dist/candidate，真机验收过了再提升，
+# 中间任何一步发现问题，正式区一个字节都不受影响。
+
+CANDIDATE_DIR="dist/candidate"
+ARCHIVE_DIR="dist/_archive"
+
+if [ "$PROMOTE" -eq 1 ]; then
+    step "提升候选包到发布区"
+    if [ ! -d "$CANDIDATE_DIR" ] || [ -z "$(ls -A "$CANDIDATE_DIR" 2>/dev/null)" ]; then
+        bad "$CANDIDATE_DIR 里没有候选包，先跑一次 ./scripts/release.sh"
+        exit 1
+    fi
+    mkdir -p dist "$ARCHIVE_DIR"
+    stamp="$(date +%Y%m%d_%H%M)"
+    for f in "$CANDIDATE_DIR"/*.apk; do
+        [ -e "$f" ] || continue
+        name="$(basename "$f")"
+        if [ -f "dist/$name" ]; then
+            # 同版本重新构建过：旧包留档，别直接覆盖（回滚时要靠它）
+            mv "dist/$name" "$ARCHIVE_DIR/${name%.apk}-prev-$stamp.apk"
+            warn "旧包已归档：$ARCHIVE_DIR/${name%.apk}-prev-$stamp.apk"
+        fi
+        mv "$f" "dist/$name"
+        ok "dist/$name"
+    done
+    printf '\n  SHA-256：\n'
+    (cd dist && sha256sum *.apk | sed 's/^/      /')
+    printf '\n\033[32m已提升。现在可以上传 Release 与国内网盘。\033[0m\n'
+    exit 0
+fi
 
 # ---------------------------------------------------------------- 1. 版本号
 
@@ -108,9 +144,9 @@ step "4/6 检查 dist 是否已有同名产物"
 OUT_NAME="SAGE-keyphone-$TAG-release.apk"
 DBG_NAME="SAGE-keyphone-$TAG-debug.apk"
 if [ -f "dist/$OUT_NAME" ] || [ -f "dist/$DBG_NAME" ]; then
-    bad "dist/ 已有 $TAG 的产物 —— 继续会覆盖上一个正式包"
+    warn "dist/ 已有 $TAG 的正式包 —— 本次构建进 candidate；提升时旧包会自动移入 _archive"
 else
-    ok "dist/ 没有 $TAG 的同名产物"
+    ok "dist/ 没有 $TAG 的正式包"
 fi
 
 # ---------------------------------------------------------------- 5. 签名配置 + 工作区
@@ -241,11 +277,11 @@ fi
 
 # ---------------------------------------------------------------- 归档
 
-step "归档到 dist"
+step "归档到 dist/candidate（候选区，未验收）"
 
-mkdir -p dist
-cp "$APK" "dist/$OUT_NAME"
-ok "dist/$OUT_NAME"
+mkdir -p "$CANDIDATE_DIR"
+cp "$APK" "$CANDIDATE_DIR/$OUT_NAME"
+ok "$CANDIDATE_DIR/$OUT_NAME"
 
 if [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
     DBG_APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -261,8 +297,8 @@ if [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
         DBG_VER_OK=1  # 没有 build-tools 就没法查，只能信任构建产物
     fi
     if [ "$DBG_VER_OK" -eq 1 ]; then
-        cp "$DBG_APK" "dist/$DBG_NAME"
-        ok "dist/$DBG_NAME（debug，debug 签名，不能与 release 互相覆盖）"
+        cp "$DBG_APK" "$CANDIDATE_DIR/$DBG_NAME"
+        ok "$CANDIDATE_DIR/$DBG_NAME（debug，debug 签名，不能与 release 互相覆盖）"
     else
         warn "debug 包版本是 ${DBG_VER:-未知}，与 $VERSION_NAME 不符，未归档（请复查 assembleDebug）"
     fi
@@ -299,4 +335,15 @@ cat <<EOF
        传完自己下一次，核对 SHA-256
 EOF
 
-printf '\n\033[32m构建与校验全部通过，包已在 dist/。\033[0m\n'
+cat <<EOF
+
+\033[36m────────────────────────────────────────────────\033[0m
+候选包已就绪：$CANDIDATE_DIR
+正式区没有变化，出问题随时丢弃即可。
+
+下一步：
+  1) 真机装上候选包，按 HANDOFF §7 验收（重点：相机拍照、壁纸、返回）
+  2) 验收通过 → ./scripts/release.sh --promote
+  3) 然后 commit / tag / push / Release（见 docs/RELEASE.md §7）
+\033[36m────────────────────────────────────────────────\033[0m
+EOF
