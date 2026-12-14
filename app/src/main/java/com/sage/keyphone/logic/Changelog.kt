@@ -26,6 +26,24 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.3.0",
+            date = "2026-12-14",
+            summary = "拍照有回声 · 长标题会滚 · 更多应用",
+            highlights = listOf(
+                "相机拍照 / 录像给出明确提示，并写明存到相册哪个目录",
+                "长文件名与长路径真正可以滚动查看（换了实现方式）",
+                "文件管理：根目录按返回可退出，退回上级会停在刚才那个目录",
+                "「我的应用」从主页进入后，返回直接回主页",
+                "图库看完交给系统后不再残留一层窗口",
+                "系统输入法改为叠加显示，不再压缩屏幕内容",
+                "主菜单新增「更多应用」：元匣工具箱、SAGE 搜索、拼好块",
+                "关于应用重写：隐私政策与开源许可分开、可分享本应用",
+                "新增崩溃日志，出问题可一键分享给维护者",
+                "主页壁纸完整显示，文字统一为纯黑或纯白",
+                "主页左软键改为「后台」，红色挂断键改为「锁屏」"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.0.0",
             date = "2026-12-13",
             summary = "首个公开版本",
@@ -50,11 +68,15 @@ object Changelog {
         )
     )
 
-    /** 拍平成可上下选择的行；版本标题行用大字号反色绘制 */
+    /**
+     * 拍平成可上下选择的行。
+     *
+     * v1.3.0：更新日志搬进「关于应用」，按用户要求**不再显示版本号与日期**——
+     * 对使用者来说只有一个当前版本，版本号只会让本来就只有几行的屏幕更挤。
+     * 只保留功能要点。
+     */
     val rows: List<ChangelogRow> = buildList {
         entries.forEach { entry ->
-            add(ChangelogRow("${entry.version}  ${entry.date}", isHeader = true))
-            add(ChangelogRow(entry.summary, isHeader = false))
             entry.highlights.forEach { add(ChangelogRow(it, isHeader = false)) }
         }
     }

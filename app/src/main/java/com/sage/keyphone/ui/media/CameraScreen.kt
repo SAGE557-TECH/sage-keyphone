@@ -22,6 +22,7 @@ import androidx.camera.video.VideoCapture
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +40,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -76,11 +78,33 @@ fun CameraScreen(
     ) == PackageManager.PERMISSION_GRANTED
 
     var flash by remember { mutableStateOf(false) }
+    // 拍照 / 录像的结果提示：黑底大字浮在预览中间，2 秒后消失。
+    // 比屏幕底部那一行 22dp 的小字醒目得多，也带上了保存位置。
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(notice) {
+        when {
+            notice == null -> Unit
+            // 拍照/录像是要等 CameraX 回调的，个别机型上回调可能不来。
+            // 给 4 秒兜底，别让提示永远停在「正在拍照…」——那样用户只会以为卡死了。
+            notice == "正在拍照…" -> {
+                delay(4000)
+                if (notice == "正在拍照…") notice = "拍照没有响应，请重试或重进相机"
+            }
+            else -> {
+                delay(2200)
+                notice = null
+            }
+        }
+    }
     val executor = remember { Executors.newSingleThreadExecutor() }
 
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
+            // 强制用 TextureView：PERFORMANCE 模式在多数机型走 SurfaceView，
+            // 它独立于 Window 图层，会把 Compose 的提示文字与拍照白闪盖住——
+            // 「点了拍照什么都没反应」就是这么来的。
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -140,32 +164,55 @@ fun CameraScreen(
 
     // 拍照
     LaunchedEffect(ui.cameraPhotoTick) {
-        if (ui.cameraPhotoTick == 0 || ui.cameraPhotoTick == enterPhotoTick ||
-            camera.imageCapture == null
-        ) return@LaunchedEffect
+        if (ui.cameraPhotoTick == 0 || ui.cameraPhotoTick == enterPhotoTick) return@LaunchedEffect
+        val capture = camera.imageCapture
+        if (capture == null) {
+            // 之前这里是静默 return，用户按了没有任何反馈，会以为按键坏了
+            notice = "相机还在启动\n请稍等一秒再按"
+            return@LaunchedEffect
+        }
+        notice = "正在拍照…"
         takePhoto(
             context = context,
-            imageCapture = camera.imageCapture!!,
+            imageCapture = capture,
             onSaved = {
                 flash = true
+                notice = "照片已保存\n相册 / Pictures/SAGE"
                 onPhotoSaved()
             },
-            onError = onError
+            onError = { message ->
+                notice = message
+                onError(message)
+            }
         )
     }
 
     // 录像：开始 / 停止
     LaunchedEffect(ui.cameraRecordStartTick) {
-        if (ui.cameraRecordStartTick == 0 || ui.cameraRecordStartTick == enterRecordStartTick ||
-            camera.videoCapture == null
-        ) return@LaunchedEffect
+        if (ui.cameraRecordStartTick == 0 || ui.cameraRecordStartTick == enterRecordStartTick) {
+            return@LaunchedEffect
+        }
+        val video = camera.videoCapture
+        if (video == null) {
+            notice = "相机还在启动\n请稍等一秒再按"
+            return@LaunchedEffect
+        }
         startRecording(
             context = context,
-            videoCapture = camera.videoCapture!!,
+            videoCapture = video,
             holder = camera,
-            onRecordingChanged = onRecordingChanged,
-            onSaved = onPhotoSaved,
-            onError = onError
+            onRecordingChanged = { recording ->
+                onRecordingChanged(recording)
+                notice = if (recording) "开始录像\n再按一次结束并保存" else null
+            },
+            onSaved = {
+                notice = "视频已保存\n相册 / Movies/SAGE"
+                onPhotoSaved()
+            },
+            onError = { message ->
+                notice = message
+                onError(message)
+            }
         )
     }
     LaunchedEffect(ui.cameraRecordStopTick) {
@@ -211,9 +258,33 @@ fun CameraScreen(
                 ui.cameraVideoMode -> "相机  录像模式"
                 else -> "相机  拍照模式"
             }
-            Mono(title, lcdSp(10f), Color.White.copy(alpha = 0.9f))
+            Mono(
+                title,
+                lcdSp(10f),
+                if (ui.cameraRecording) Color(0xFFFF5252) else Color.White.copy(alpha = 0.9f),
+                if (ui.cameraRecording) FontWeight.Bold else FontWeight.Normal
+            )
             if (ui.cameraMessage.isNotEmpty()) {
                 Mono(ui.cameraMessage, lcdSp(8f), Color(0xFFFF8A65))
+            }
+        }
+
+        // 结果提示：黑底大字浮在预览中央。之前只有屏幕底部一行 22dp 的小字，
+        // 在黑色取景画面里几乎看不见，用户以为拍照没成功。
+        notice?.let { message ->
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Mono(
+                    text = message,
+                    size = lcdSp(12f),
+                    color = Color.White,
+                    weight = FontWeight.Bold,
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.80f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                )
             }
         }
 

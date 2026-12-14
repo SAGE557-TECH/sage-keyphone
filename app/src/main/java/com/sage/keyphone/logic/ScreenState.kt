@@ -27,6 +27,8 @@ enum class Screen {
     CONTACT_EDIT,
     /** 已安装的第三方应用列表，T9 搜索 + 确认键启动 */
     APP_LIST,
+    /** v1.3.0：主菜单「更多应用」——几个外部工具的入口，点开用浏览器访问 */
+    APP_MORE,
     CALL_LOG,
     SETTINGS,
     SETTINGS_SOUND,
@@ -156,7 +158,51 @@ data class AlarmEntry(
  * v1.2.0：「存储」「关于」下沉到设置里，主菜单这一格换成「文件管理」。
  */
 val MENU_ITEMS: List<String> = listOf(
-    "信息", "通讯录", "通话记录", "工具", "游戏", "多媒体", "设置", "文件管理", "我的应用"
+    "信息", "通讯录", "通话记录", "工具", "游戏", "多媒体", "设置", "文件管理", "我的应用", "更多应用"
+)
+
+/** 项目地址：关于页「关于项目」与「分享应用」共用，改一处即可 */
+const val PROJECT_GITHUB_URL: String = "https://github.com/SAGE557-TECH/sage-keyphone"
+const val PROJECT_PAN_URL: String = "https://wwaxv.lanzouc.com/b01jtmoqpi"
+const val PROJECT_PAN_PASSWORD: String = "1cfu"
+
+/** 「更多应用」在主菜单里的下标，大图标视图要用它换自绘图标的渲染方式 */
+const val MENU_MORE_INDEX: Int = 9
+
+/**
+ * 「更多应用」里的一条外部工具。
+ * 这些不是装在本机上的应用，而是我们自己维护的网页 / 网盘入口，
+ * 按下去用浏览器打开——所以不叫「我的应用」，避免和已安装应用混淆。
+ */
+data class MoreApp(
+    val name: String,
+    val detail: String,
+    val url: String,
+    val iconRes: Int,
+    /** 需要手动输入的提取码；空串表示没有 */
+    val password: String = ""
+)
+
+val MORE_APPS: List<MoreApp> = listOf(
+    MoreApp(
+        name = "元匣工具箱",
+        detail = "在线工具集",
+        url = "https://yuanxiadev.github.io/yuanxia",
+        iconRes = com.sage.keyphone.R.drawable.ic_more_yuanxia
+    ),
+    MoreApp(
+        name = "SAGE 搜索",
+        detail = "轻量搜索页",
+        url = "https://sage557-tech.github.io/sage_search_html/",
+        iconRes = com.sage.keyphone.R.drawable.ic_more_search
+    ),
+    MoreApp(
+        name = "拼好块",
+        detail = "网盘下载",
+        url = "https://wwaxv.lanzouc.com/b01jtmoyde",
+        iconRes = com.sage.keyphone.R.drawable.ic_more_block,
+        password = "hqyu"
+    )
 )
 
 /** 游戏子菜单两项 */
@@ -199,7 +245,7 @@ val TOOL_ITEMS: List<String> = listOf(
  */
 val SETTING_CATEGORIES: List<String> = listOf(
     "声音与振动", "情景模式", "显示设置", "网络与连接", "电池与省电", "语音播报",
-    "存储", "关于", "无障碍服务", "更新日志"
+    "存储", "关于", "无障碍服务"
 )
 
 /** 语音播报页两行：总开关（可切）、引擎状态（只读，念出来也没意义） */
@@ -321,7 +367,12 @@ const val DISPLAY_ROW_COUNT: Int = 4
 const val NETWORK_ROW_COUNT: Int = 6
 const val BATTERY_ROW_COUNT: Int = 2
 const val STORAGE_ROW_COUNT: Int = 7
-const val ABOUT_ROW_COUNT: Int = 7
+/**
+ * 关于应用的行动点数量（v1.3.0 重写）：
+ * 0-4 只读信息，5 更新日志，6 隐私政策，7 开源许可，8 崩溃日志，9 关于项目，
+ * 10 分享应用，11 恢复出厂。
+ */
+const val ABOUT_ROW_COUNT: Int = 12
 
 /** 关于页七行：前五项是只读信息，后两项是可执行动作 */
 val ABOUT_ROWS: List<String> = listOf(
@@ -628,6 +679,10 @@ data class UiState(
     val appList: List<AppInfo> = emptyList(),
     val appListLoading: Boolean = false,
     val appIndex: Int = 0,
+    /** 「我的应用」是从待机右键直接进来的？返回时回待机，而不是绕回主菜单 */
+    val appListFromStandby: Boolean = false,
+    /** 「更多应用」光标 */
+    val moreAppIndex: Int = 0,
     /** 应用列表 T9 搜索条件 */
     val appQuery: String = "",
 
@@ -682,7 +737,13 @@ data class UiState(
     val storage: StorageStatus = StorageStatus(),
     val aboutIndex: Int = 0,
     /** 法律信息用一个开关切到纯文本页，省掉一个 Screen */
-    val aboutLegal: Boolean = false,
+    /**
+     * 关于应用内的分区：0 主页、1 更新日志、2 隐私政策、3 开源许可。
+     * 用分区而不是新增三个 Screen，是为了少三条状态机分支——这几页都只有「看一眼再退」。
+     */
+    val aboutSection: Int = 0,
+    /** 已记录的崩溃条数，关于页用它决定显示「查看」还是「没有记录」 */
+    val crashCount: Int = 0,
     /** 恢复出厂需要按两次，第一次只上膛 */
     val factoryArmed: Boolean = false
 ) {
@@ -865,15 +926,15 @@ data class UiState(
      */
     val leftSoftLabel: String
         get() = when (screen) {
-            // 待机：左通知（下拉系统通知栏）、中菜单、右通讯录，三个方向各不相同
-            Screen.STANDBY -> "通知"
+            // 待机：左后台（最近任务）、中菜单、右通讯录
+            Screen.STANDBY -> "后台"
             // 控制中心：左边这一格给设置，从面板一步就能去改铃声、亮度、字体
             Screen.CONTROL_CENTER -> "设置"
             // 主菜单左软键切换大图标 / 列表视图，这一格是本版新增的独立动作
             Screen.MENU -> if (menuGridView) "列表" else "大图标"
             // 列表类界面：中键就是「打开」，左键再写「选择」等于同一件事
             Screen.TOOLS, Screen.SETTINGS, Screen.GAMES, Screen.MEDIA,
-            Screen.APP_LIST -> " "
+            Screen.APP_LIST, Screen.APP_MORE -> " "
             Screen.DIAL -> "清空"
             // 短信：列表页左软键写新短信，详情页左软键回复这一条
             Screen.SMS_LIST -> "写短信"
@@ -940,7 +1001,7 @@ data class UiState(
             Screen.CONTACTS -> "详情"
             Screen.CONTACT_DETAIL, Screen.CALL_LOG -> "拨号"
             Screen.CONTACT_EDIT -> "切换"
-            Screen.APP_LIST -> "打开"
+            Screen.APP_LIST, Screen.APP_MORE -> "打开"
             Screen.NOTE_LIST -> "查看"
             Screen.NOTE_EDIT -> "保存"
             Screen.CALCULATOR -> "等于"

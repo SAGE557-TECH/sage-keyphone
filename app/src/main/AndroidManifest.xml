@@ -149,7 +149,8 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="portrait"
-            android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+            android:resizeableActivity="false"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustNothing">
             <!--
                 v1.1.0：同时声明 LAUNCHER 与 HOME。
                 HOME + DEFAULT 让本应用出现在「默认桌面」候选列表里——按键机用户可以把整台机器
@@ -220,6 +221,19 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/sage_accessibility_service" />
         </service>
+        <!--
+            调试后门（仅 debug 生效）：用广播直达任意界面，方便验收与自动化。
+            用法见 util/DebugBridge.kt 顶部注释（XML 注释里不能写双连字符）。
+            release 构建里 BuildConfig.DEBUG 为 false，Receiver 收到后立即返回。
+        -->
+        <receiver
+            android:name=".util.DebugNavReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.sage.keyphone.DEBUG_NAV" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>

@@ -89,6 +89,21 @@ class SageAccessibilityService : AccessibilityService() {
          * 普通应用没有任何 API 能展开通知栏，只能由无障碍服务代按这一个全局动作。
          * 服务没连上返回 false，调用方据此提示去「设置-无障碍服务」开启。
          */
+        /**
+         * 锁屏（v1.3.0 起主页红键的动作）。
+         *
+         * 普通应用锁屏要 DEVICE_ADMIN 且会被用户视为高危权限，
+         * 无障碍的 `GLOBAL_ACTION_LOCK_SCREEN`（API 28+）是唯一不需要申请设备管理员的途径。
+         * 低版本或服务没连上时返回 false，由调用方提示。
+         */
+        fun lockScreen(): Boolean {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return false
+            val service = instance ?: return false
+            return runCatching {
+                service.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            }.getOrDefault(false)
+        }
+
         fun pullDownNotifications(): Boolean {
             val service = instance ?: return false
             return runCatching {

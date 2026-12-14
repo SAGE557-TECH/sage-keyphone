@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Email
@@ -68,6 +69,7 @@ import com.sage.keyphone.logic.UiState
 import com.sage.keyphone.ui.theme.LocalUiScale
 import com.sage.keyphone.ui.theme.PhoneBody
 import com.sage.keyphone.ui.theme.ScreenBezel
+import com.sage.keyphone.ui.more.MoreAppsScreen
 import com.sage.keyphone.ui.theme.ScreenDim
 import com.sage.keyphone.ui.theme.ScreenInk
 import com.sage.keyphone.ui.theme.ScreenLight
@@ -209,6 +211,7 @@ private fun ScreenContent(
         Screen.CONTACT_DETAIL -> ContactDetailContent(ui)
         Screen.CONTACT_EDIT -> ContactEditContent(ui, text)
         Screen.APP_LIST -> AppListContent(ui)
+        Screen.APP_MORE -> MoreAppsScreen(ui)
         Screen.CALL_LOG -> CallLogContent(ui)
         Screen.SETTINGS -> SettingsMenuScreen(ui)
         Screen.TOOLS -> ToolsMenuScreen(ui)
@@ -266,32 +269,68 @@ private fun ScreenContent(
 
 @Composable
 private fun StandbyContent(clock: ClockInfo, ui: UiState) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        // 壁纸：全屏铺满 + 半透明黑遮罩，保证白色时间文字始终清晰
-        if (ui.wallpaperUri.isNotEmpty()) {
+    // 壁纸按「完整显示」铺（Fit，不裁切），并且**不再盖半透明遮罩**——
+    // 遮罩会把整张图压暗，看起来像隔了层灰玻璃。
+    // 文字则改成二选一：按壁纸平均亮度判成深色底 → 纯白字，浅色底 → 纯黑字。
+    // 之前时间用纯白、通知条数用 0.8 透明白，同一个屏幕里出现两种白，就是用户说的「半黑半白」。
+    val darkImage = remember(ui.wallpaperUri) { mutableStateOf(true) }
+    val hasWallpaper = ui.wallpaperUri.isNotEmpty()
+    val textColor = if (hasWallpaper && !darkImage.value) Color.Black else Color.White
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (hasWallpaper) Color.Black else Color.Transparent)
+    ) {
+        if (hasWallpaper) {
             coil.compose.AsyncImage(
                 model = ui.wallpaperUri,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                onSuccess = { state ->
+                    darkImage.value = state.result.drawable?.isDarkBackground() ?: true
+                }
             )
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f)))
         }
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Mono(clock.time, lcdSp(46f), Color.White, FontWeight.Bold)
+            Mono(clock.time, lcdSp(46f), textColor, FontWeight.Bold)
             Spacer(Modifier.height(2.dp))
-            Mono("${clock.monthDay}  ${clock.weekday}", lcdSp(13f), Color.White)
+            Mono("${clock.monthDay}  ${clock.weekday}", lcdSp(13f), textColor)
             // 唯一的动态状态是未读通知条数，没有通知时整块不占高度。
+            // 颜色必须和上面两行完全一致，不能再单独调透明度
             if (ui.notifications.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                Mono("${ui.notifications.size} 条通知", lcdSp(9.5f), Color.White.copy(alpha = 0.8f))
+                Mono("${ui.notifications.size} 条通知", lcdSp(9.5f), textColor)
             }
         }
     }
+}
+
+/**
+ * 判断壁纸是不是「深色底」，用于决定主页文字用纯白还是纯黑。
+ * 缩到 16×16 采样求亮度，既快又不会被局部高光带偏。
+ * 拿不到位图时返回 true（按深色处理，白色文字在机身黑底上总是可读的）。
+ */
+private fun android.graphics.drawable.Drawable.isDarkBackground(): Boolean {
+    val bitmap = (this as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return true
+    val side = 16
+    val small = android.graphics.Bitmap.createScaledBitmap(bitmap, side, side, true)
+    val pixels = IntArray(side * side)
+    small.getPixels(pixels, 0, side, 0, 0, side, side)
+    var sum = 0.0
+    for (p in pixels) {
+        val r = (p shr 16) and 0xFF
+        val g = (p shr 8) and 0xFF
+        val b = p and 0xFF
+        sum += 0.299 * r + 0.587 * g + 0.114 * b
+    }
+    val luminance = sum / pixels.size / 255.0
+    return luminance < 0.58
 }
 
 @Composable
@@ -393,7 +432,8 @@ private fun menuIcon(index: Int) = when (index) {
     5 -> Icons.Default.PlayArrow
     6 -> Icons.Default.Settings
     7 -> Icons.Default.List
-    else -> Icons.Default.Menu
+    8 -> Icons.Default.Menu       // 我的应用
+    else -> Icons.Default.Add     // 更多应用
 }
 
 @Composable
@@ -716,7 +756,9 @@ internal fun LcdList(
             state.animateScrollToItem(target)
         }
     }
-    Box(modifier) {
+    // clipToBounds 必须有：大字模式下列表经常要滚动，半行内容会滚到列表区域之上，
+    // 不裁剪就会画到上面的标题/路径行上去（看起来像文字重叠）
+    Box(modifier.clipToBounds()) {
         LazyColumn(modifier = Modifier.fillMaxSize(), state = state) {
             items(count = itemCount) { index -> item(index) }
         }
@@ -840,8 +882,7 @@ internal fun ListRow(
     title: String,
     subtitle: String?,
     selected: Boolean,
-    modifier: Modifier = Modifier,
-    titleModifier: Modifier = Modifier
+    modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
@@ -857,12 +898,12 @@ internal fun ListRow(
         )
         Spacer(Modifier.width(4.dp))
         Column(Modifier.weight(1f)) {
-            Mono(
+            // 标题一律交给 ScrollingText：超长时自动滚，不超长就是普通单行，调用方无需关心
+            ScrollingText(
                 text = title,
-                lcdSp(12f),
-                if (selected) ScreenLight else ScreenInk,
-                if (selected) FontWeight.Bold else FontWeight.Normal,
-                modifier = titleModifier
+                size = lcdSp(12f),
+                color = if (selected) ScreenLight else ScreenInk,
+                weight = if (selected) FontWeight.Bold else FontWeight.Normal
             )
             if (subtitle != null) {
                 Mono(

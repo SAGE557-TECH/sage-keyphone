@@ -33,8 +33,8 @@ android {
         applicationId = "com.sage.keyphone"
         minSdk = 24
         targetSdk = 34
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 130
+        versionName = "1.3.0"
         // 只保留中英文资源，减小体积
         resourceConfigurations += listOf("zh", "en")
     }
@@ -80,6 +80,8 @@ android {
 
     buildFeatures {
         compose = true
+        // 调试后门要用 BuildConfig.DEBUG 判断构建类型；AGP 8 起默认不生成，需显式开启
+        buildConfig = true
     }
 
     composeOptions {

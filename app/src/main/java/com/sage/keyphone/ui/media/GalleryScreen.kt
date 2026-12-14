@@ -2,7 +2,6 @@ package com.sage.keyphone.ui.media
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -32,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.sage.keyphone.logic.UiState
 import com.sage.keyphone.ui.LcdList
 import com.sage.keyphone.ui.ListRow
+import com.sage.keyphone.ui.ScrollingText
 import com.sage.keyphone.ui.Mono
 import com.sage.keyphone.ui.theme.ScreenDim
 import com.sage.keyphone.ui.theme.ScreenInk
@@ -64,8 +64,7 @@ fun GalleryListScreen(ui: UiState) {
                         ListRow(
                             title = folder.name,
                             subtitle = "${folder.count} 张",
-                            selected = index == ui.galleryFolderIndex,
-                            titleModifier = Modifier.basicMarquee()
+                            selected = index == ui.galleryFolderIndex
                         )
                     }
                 } else {
@@ -79,10 +78,7 @@ fun GalleryListScreen(ui: UiState) {
                         ListRow(
                             title = galleryTitle(ui, index),
                             subtitle = galleryDetail(ui, index),
-                            selected = index == ui.galleryIndex,
-                            // 文件名常常一长串日期加编号，一行放不下就让它自己滚，
-                            // 宽度交给 ListRow 里的 weight(1f) 约束，跑马灯才有边界可滚
-                            titleModifier = Modifier.basicMarquee()
+                            selected = index == ui.galleryIndex
                         )
                     }
                 }
@@ -167,15 +163,12 @@ fun GalleryViewScreen(
                     .clickable { showTitle = false }
                     .padding(6.dp)
             ) {
-                // 标题宽度必须受限，否则 basicMarquee 没有可滚动的边界
-                Mono(
+                // 文件名常是一长串日期 + 编号，交给 ScrollingText 自己滚
+                ScrollingText(
                     text = galleryTitle(ui, index),
                     size = lcdSp(10.5f),
                     color = Color.White,
-                    weight = FontWeight.Bold,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .basicMarquee()
+                    weight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(1.dp))
                 Mono(

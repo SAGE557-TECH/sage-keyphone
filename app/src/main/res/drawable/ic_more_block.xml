@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  拼好块：三块积木错位拼在一起（上排两块、下排一块居中）。
+  用实心块而不是拼图凹凸轮廓：小尺寸下凹凸看不清，错位本身就表达了「拼」。
+  颜色写死为黑，实际由 Icon 的 tint 覆盖。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 左上 -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M3.5,3.5 L10.2,3.5 L10.2,10.2 L3.5,10.2 Z" />
+    <!-- 右上 -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M13.8,3.5 L20.5,3.5 L20.5,10.2 L13.8,10.2 Z" />
+    <!-- 下排居中（错位的那一块） -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M8.6,13.8 L15.4,13.8 L15.4,20.5 L8.6,20.5 Z" />
+</vector>

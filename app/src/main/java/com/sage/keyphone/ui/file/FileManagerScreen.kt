@@ -1,7 +1,6 @@
 package com.sage.keyphone.ui.file
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +24,7 @@ import com.sage.keyphone.ui.LcdList
 import com.sage.keyphone.ui.ListRow
 import com.sage.keyphone.ui.MessageBlock
 import com.sage.keyphone.ui.Mono
+import com.sage.keyphone.ui.ScrollingText
 import com.sage.keyphone.ui.theme.ScreenDim
 import com.sage.keyphone.ui.theme.ScreenInk
 import com.sage.keyphone.ui.theme.ScreenLight
@@ -57,15 +57,12 @@ fun FileManagerScreen(ui: UiState) {
             Spacer(Modifier.width(4.dp))
             Mono("${ui.fileEntries.size} 项", lcdSp(9f), ScreenDim)
         }
-        Text(
+        // 路径可能很长，交给 ScrollingText 自己滚（不再依赖 basicMarquee，它和 Ellipsis 冲突）
+        ScrollingText(
             text = ui.filePath,
+            size = lcdSp(8.5f),
             color = ScreenDim,
-            fontSize = lcdSp(8.5f),
-            maxLines = 1,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 1.dp)
-                .basicMarquee()
+            modifier = Modifier.padding(top = 1.dp)
         )
         Spacer(Modifier.height(3.dp))
 
@@ -99,8 +96,7 @@ fun FileManagerScreen(ui: UiState) {
                 ListRow(
                     title = entry.name,
                     subtitle = fileSubtitle(entry),
-                    selected = index == ui.fileIndex,
-                    titleModifier = Modifier.basicMarquee()
+                    selected = index == ui.fileIndex
                 )
             }
         }

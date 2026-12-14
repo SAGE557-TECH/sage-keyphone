@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SAGE 搜索：放大镜 + 镜片里一条搜索波形。
+  不画字母 S：在 24dp 且小屏缩放后，字母会糊成一团，几何形状反而更好认。
+  颜色写死为黑，实际由 Icon 的 tint 覆盖。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 镜圈 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M11,3.8 A7.2,7.2 0 1,0 11,18.2 A7.2,7.2 0 1,0 11,3.8 Z"
+        android:strokeColor="#000000"
+        android:strokeWidth="1.8" />
+    <!-- 手柄 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M16.3,16.3 L20.6,20.6"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.9" />
+    <!-- 镜片里的搜索线（避免纯圆圈过于空洞） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M7.6,11 L9.6,11 L10.6,8.8 L12,13.2 L13.1,11 L14.6,11"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.4" />
+</vector>

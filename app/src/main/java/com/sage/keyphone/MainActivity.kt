@@ -2,6 +2,8 @@ package com.sage.keyphone
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +24,7 @@ import com.sage.keyphone.logic.PhoneViewModel
 import com.sage.keyphone.ui.PhoneScreen
 import com.sage.keyphone.ui.onboarding.FullScreenPermissionGuide
 import com.sage.keyphone.ui.theme.RetroPhoneTheme
+import com.sage.keyphone.util.CrashLogger
 import com.sage.keyphone.util.PermissionManager
 import com.sage.keyphone.util.SystemIntents
 import com.sage.keyphone.util.TTSManager
@@ -174,8 +177,40 @@ class MainActivity : ComponentActivity() {
             viewModel.onWallpaperPicked(uri)
         }
 
+    /**
+     * 按手机密度渲染（v1.3.0）。
+     *
+     * 问题：屏幕宽度一旦跨过 600dp（`sw600dp`），系统就按平板处理。平板每寸的 dp 更多，
+     * 同样写 `lcdSp(12f)` 的字在物理尺寸上会明显偏小——在 600×1066dp 的设备上，
+     * 整个界面像被「缩小」了一样，按键机该有的大字完全没有。
+     *
+     * 做法：把密度整体放大，让可用宽度回到手机范围（约 [PHONE_WIDTH_DP] dp），
+     * 于是所有 dp/dp 字号按手机的比例渲染，平板上看起来就是一台放大的按键机。
+     * 窄屏设备（普通手机）不做任何调整，行为与之前完全一致。
+     */
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(phoneScaledContext(newBase))
+    }
+
+    private fun phoneScaledContext(base: Context): Context {
+        val config = Configuration(base.resources.configuration)
+        val widthDp = config.screenWidthDp
+        if (widthDp < TABLET_WIDTH_DP) return base
+        // 按比例放大密度：600dp 宽 → 400dp，元素整体放大 1.5 倍
+        val factor = widthDp.toFloat() / PHONE_WIDTH_DP
+        config.densityDpi = (config.densityDpi * factor).toInt()
+        return base.createConfigurationContext(config)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 尽早装：越早装到，越能抓到启动阶段的崩溃
+        CrashLogger.install(this)
+        // 调试后门：debug 下用广播直达任意界面（release 里 BuildConfig.DEBUG=false，不会生效）
+        if (com.sage.keyphone.BuildConfig.DEBUG) {
+            com.sage.keyphone.util.DebugBridge.navigate = { viewModel.debugNavigate(it) }
+            com.sage.keyphone.util.DebugBridge.resetOnboarding = { viewModel.debugResetOnboarding() }
+        }
         applyImmersiveMode()
         // 每次启动都读一次：全新安装为 false，恢复出厂设置之后也会回到 false
         onboardingDone = PermissionManager.isOnboardingCompleted(this)
@@ -328,5 +363,10 @@ class MainActivity : ComponentActivity() {
         const val RED_LONG_PRESS_MS = 800L
         const val STATE_GUIDE_STEP = "guide_step"
         const val STATE_GUIDE_NOTICE = "guide_notice"
+
+        /** 高于这个宽度就按「宽屏设备」处理，需要把密度放大回手机比例 */
+        const val TABLET_WIDTH_DP = 480
+        /** 放大后希望得到的可用宽度（普通手机的竖屏宽度都在 360~430dp） */
+        const val PHONE_WIDTH_DP = 400f
     }
 }

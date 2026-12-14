@@ -24,6 +24,7 @@ import com.sage.keyphone.service.SageAccessibilityService
 import com.sage.keyphone.ui.theme.UiScale
 import com.sage.keyphone.util.BatteryStatus
 import com.sage.keyphone.util.DeviceStatus
+import com.sage.keyphone.util.CrashLogger
 import com.sage.keyphone.util.PermissionManager
 import androidx.core.content.FileProvider
 import com.sage.keyphone.util.SystemIntents
@@ -570,6 +571,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SETTINGS_BATTERY -> moveBattery(step)
             Screen.SETTINGS_TTS -> moveTts(step)
             Screen.FILE_MANAGER -> if (!moveFileMenu(step)) moveFile(step)
+            Screen.APP_MORE -> moveMoreApp(step)
             Screen.SETTINGS_ACCESSIBILITY -> moveAccessibility(step)
             Screen.SETTINGS_CHANGELOG -> moveChangelog(step)
             Screen.STORAGE -> moveStorage(step)
@@ -594,7 +596,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.GALLERY_LIST ->
                 if (_ui.value.galleryInFolder) moveGallery(step) else moveGalleryFolder(step)
             Screen.ABOUT ->
-                if (_ui.value.aboutLegal) _ui.update { it.copy(aboutLegal = false) }
+                if (_ui.value.aboutSection != 0) _ui.update { it.copy(aboutSection = 0) }
                 else moveAbout(step)
             // 输入界面：上下键翻候选页
             Screen.SMS_LIST -> moveSms(step)
@@ -608,9 +610,17 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val step = if (left) -1 else 1
         when (_ui.value.screen) {
             // 待机桌面：左进日历，右直接打开「我的应用」（v1.2.0 新增）
-            Screen.STANDBY -> if (left) openCalendar(fromStandby = true) else openAppList()
-            // 文件管理：左右方向键都回上一级目录，比按右软键更符合「层层往外退」的直觉
-            Screen.FILE_MANAGER -> fileParent()
+            Screen.STANDBY -> if (left) {
+                openCalendar(fromStandby = true)
+            } else {
+                // 从待机右键直接进来的，返回就应该回待机，而不是多绕一层主菜单
+                openAppList(fromStandby = true)
+            }
+            // 文件管理：左右方向键都回上一级目录，比按右软键更符合「层层往外退」的直觉；
+            // 到根了同样退回主菜单，否则这两个键在根目录就是失效的
+            Screen.FILE_MANAGER -> if (!fileParent()) {
+                _ui.update { it.copy(screen = Screen.MENU) }
+            }
             // 主菜单：大图标视图一屏一项，左右键也能翻；列表模式仍只让上下键移动
             Screen.MENU -> if (_ui.value.menuGridView) moveMenu(step) else Unit
             // 控制中心：只有本机能改的行才有左右动作，
@@ -734,6 +744,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 更新日志只读，中键没有动作
             Screen.SETTINGS_CHANGELOG -> Unit
             Screen.FILE_MANAGER -> if (confirmFileMenu()) Unit else openSelectedFile()
+            Screen.APP_MORE -> openMoreApp(_ui.value.moreAppIndex)
             Screen.STORAGE -> activateStorageRow(_ui.value.storageIndex)
             // 显示设置第 4 行：选择壁纸
             Screen.SETTINGS_DISPLAY ->
@@ -763,7 +774,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             Screen.CAMERA -> activateCamera()
             Screen.ABOUT ->
-                if (_ui.value.aboutLegal) _ui.update { it.copy(aboutLegal = false) }
+                if (_ui.value.aboutSection != 0) _ui.update { it.copy(aboutSection = 0) }
                 else activateAboutRow(_ui.value.aboutIndex)
             // 拨号盘中间软键写着「拨号」，按下去就必须真拨，不能只留个标签
             Screen.DIAL -> onDial()
@@ -782,6 +793,47 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 调试后门（仅 debug）：按名字直达某个界面，省掉十几下点按。
+     * 走各界面自己的入口函数（openAbout / openFileManager），
+     * 这样跳过去时的数据刷新逻辑和正常进入完全一致，验的就是真实状态。
+     */
+    fun debugNavigate(name: String) {
+        if (!com.sage.keyphone.BuildConfig.DEBUG) return
+        when (name) {
+            "STANDBY" -> _ui.update { it.copy(screen = Screen.STANDBY) }
+            "MENU" -> _ui.update { it.copy(screen = Screen.MENU, menuIndex = 0) }
+            "SETTINGS" -> openSettings()
+            "ABOUT" -> openAbout()
+            "FILE_MANAGER" -> openFileManager()
+            "APP_MORE" -> _ui.update { it.copy(screen = Screen.APP_MORE, moreAppIndex = 0) }
+            "APP_LIST" -> loadInstalledApps()
+            "CAMERA" -> requestCamera()
+            "GALLERY_LIST" -> {
+                _ui.update { it.copy(screen = Screen.GALLERY_LIST, galleryInFolder = false) }
+                refreshGalleryFolders()
+            }
+            "TOOLS" -> _ui.update { it.copy(screen = Screen.TOOLS, toolIndex = 0) }
+            "CALCULATOR" -> _ui.update { it.copy(screen = Screen.CALCULATOR) }
+            "MEDIA" -> _ui.update { it.copy(screen = Screen.MEDIA, mediaIndex = 0) }
+            "MUSIC_LIST" -> _ui.update { it.copy(screen = Screen.MUSIC_LIST) }
+            "CHANGELOG" -> _ui.update { it.copy(screen = Screen.ABOUT, aboutSection = 1) }
+            "PRIVACY" -> _ui.update { it.copy(screen = Screen.ABOUT, aboutSection = 2) }
+            "LICENSE" -> _ui.update { it.copy(screen = Screen.ABOUT, aboutSection = 3) }
+            "CONTACTS" -> openContacts()
+            "SMS_LIST" -> openSms()
+            "CALL_LOG" -> openCallLog()
+            else -> showHint("未知界面：$name", HINT_LONG_MS)
+        }
+    }
+
+    /** 调试后门：重置引导，下次启动重新走一遍（只 debug 生效） */
+    fun debugResetOnboarding() {
+        if (!com.sage.keyphone.BuildConfig.DEBUG) return
+        PermissionManager.setOnboardingCompleted(getApplication(), false)
+        showHint("引导已重置，重启应用后生效", HINT_LONG_MS)
+    }
+
     private fun enterMenuItem(index: Int) {
         when (index) {
             0 -> openSms()
@@ -795,6 +847,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 7 是「文件管理」，8 是「我的应用」；「存储」「关于」已下沉到设置里。
             7 -> openFileManager()
             8 -> loadInstalledApps()
+            // 9 是「更多应用」：外部网页 / 网盘入口，不占本机应用列表
+            9 -> _ui.update { it.copy(screen = Screen.APP_MORE, moreAppIndex = 0) }
             else -> Unit
         }
     }
@@ -804,9 +858,11 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     fun onSoftLeft() {
         val state = _ui.value
         when (state.screen) {
-            // 待机左软键 = 下拉系统通知栏：与下方向键同一个动作，
-            // v1.2.0 去掉 App 内通知中心后，这一格仍然是「看通知」，只是换成系统的
-            Screen.STANDBY -> pullNotificationShade()
+            // v1.3.0：待机左软键改成「后台」。通知栏仍然在，但挪到下方向键——
+            // 「看后台」在老人机上是高频动作（想回到刚才的应用），比看通知更值得占一格软键
+            Screen.STANDBY -> if (!SageAccessibilityService.openRecents()) {
+                showHint("在「设置-无障碍服务」开启后，左软键可打开后台", HINT_LONG_MS)
+            }
             // 控制中心左软键进设置：在面板上看到「WiFi 关着」「亮度 3 档」，
             // 想深改的时候一个键就到位；返回回到控制中心，不掉回主菜单
             Screen.CONTROL_CENTER -> openSettings(returnTo = Screen.CONTROL_CENTER)
@@ -873,11 +929,13 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.CONTACTS -> if (_ui.value.contactMenuOpen) {
                 _ui.update { it.copy(contactMenuOpen = false) }
             } else if (_ui.value.contactQuery.isEmpty()) back() else backspaceContactQuery()
-            // 文件管理：有选项菜单时先收菜单；否则回上一级目录（到根了才退回主菜单）
+            // 文件管理：有选项菜单时先收菜单；否则回上一级目录，到根了就回主菜单。
+            // 原来这里只有 fileParent()，在根目录它返回 false 什么也不做——
+            // 表现就是「根目录按返回没反应」。
             Screen.FILE_MANAGER -> if (_ui.value.fileMenuOpen) {
                 _ui.update { it.copy(fileMenuOpen = false, fileDeleteArmed = false) }
-            } else {
-                fileParent()
+            } else if (!fileParent()) {
+                _ui.update { it.copy(screen = Screen.MENU) }
             }
             Screen.CONTACT_EDIT -> backspaceContactEdit()
             Screen.APP_LIST -> if (_ui.value.appQuery.isEmpty()) back() else backspaceAppQuery()
@@ -955,7 +1013,14 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 clearPinyin()
                 _ui.update { it.copy(screen = Screen.CONTACTS, contactMenuOpen = false) }
             }
-            Screen.APP_LIST -> _ui.update { it.copy(screen = Screen.MENU, appQuery = "") }
+            Screen.APP_MORE -> _ui.update { it.copy(screen = Screen.MENU) }
+            Screen.APP_LIST -> _ui.update {
+                it.copy(
+                    screen = if (it.appListFromStandby) Screen.STANDBY else Screen.MENU,
+                    appQuery = "",
+                    appListFromStandby = false
+                )
+            }
             Screen.CALL_LOG -> _ui.update { it.copy(screen = Screen.MENU) }
             Screen.SETTINGS -> _ui.update {
                 it.copy(screen = it.settingsReturn, settingsReturn = Screen.MENU)
@@ -966,8 +1031,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(screen = Screen.SETTINGS) }
             // v1.2.0：存储与关于搬进设置，返回退回设置而不是主菜单
             Screen.STORAGE -> _ui.update { it.copy(screen = Screen.SETTINGS) }
-            Screen.ABOUT -> if (_ui.value.aboutLegal) {
-                _ui.update { it.copy(aboutLegal = false) }
+            Screen.ABOUT -> if (_ui.value.aboutSection != 0) {
+                _ui.update { it.copy(aboutSection = 0) }
             } else {
                 _ui.update { it.copy(screen = Screen.SETTINGS, factoryArmed = false) }
             }
@@ -1107,7 +1172,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 待机右方向键 = 直接打开「我的应用」，不必先进主菜单再翻到最后一项 */
-    private fun openAppList() = loadInstalledApps()
+    private fun openAppList(fromStandby: Boolean = false) {
+        _ui.update { it.copy(appListFromStandby = fromStandby) }
+        loadInstalledApps()
+    }
 
     /**
      * 确认键：按行分发。
@@ -1363,13 +1431,29 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 关于页的动作：前五项是只读信息，确认键无操作；
-     * 法律信息切到纯文本页；恢复出厂要连按两次，第一次只上膛，防止误触清空。
+     * 关于页的动作（v1.3.0 重写）：
+     * 0-4 是只读信息，确认键无操作；
+     * 5 更新日志、6 隐私政策、7 开源许可 → 切到对应分区（不再挤在同一个「法律信息」里）；
+     * 8 崩溃日志 → 把记录分享出去（没有记录就直说）；
+     * 9 关于项目 → 打开 GitHub 仓库；
+     * 10 分享应用 → 把下载地址发出去；
+     * 11 恢复出厂 → 连按两次才生效，第一次只上膛。
      */
     private fun activateAboutRow(index: Int) {
         when (index) {
-            5 -> _ui.update { it.copy(aboutLegal = true, factoryArmed = false) }
-            6 -> {
+            5 -> _ui.update { it.copy(aboutSection = 1, changelogIndex = 0, factoryArmed = false) }
+            6 -> _ui.update { it.copy(aboutSection = 2, factoryArmed = false) }
+            7 -> _ui.update { it.copy(aboutSection = 3, factoryArmed = false) }
+            8 -> {
+                if (CrashLogger.count(getApplication()) == 0) {
+                    showHint("没有崩溃记录，说明一直运行正常", HINT_LONG_MS)
+                } else if (!CrashLogger.share(getApplication())) {
+                    showHint("找不到可以分享的应用", HINT_LONG_MS)
+                }
+            }
+            9 -> openProjectPage()
+            10 -> shareApp()
+            11 -> {
                 if (!_ui.value.factoryArmed) {
                     _ui.update { it.copy(factoryArmed = true) }
                     showHint("再按一次确认清除全部数据")
@@ -1406,13 +1490,48 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 状态整体换回初值，界面立刻看不到旧数据；屏幕停在关于页方便确认
             _ui.value = UiState(
                 screen = Screen.ABOUT,
-                aboutLegal = false,
+                aboutSection = 0,
                 factoryArmed = false,
                 deviceInfo = SystemIntents.readDeviceInfo(getApplication())
             )
             // 权限引导标记已清回 false，下次启动会重新走一遍全屏引导，这里必须说清楚
             showHint("已恢复出厂设置，下次启动重新引导权限", HINT_LONG_MS)
         }
+    }
+
+    /** 关于项目：打开 GitHub 仓库，源码、Issue、Release 都在那里 */
+    private fun openProjectPage() {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_GITHUB_URL))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pm = getApplication<Application>().packageManager
+        val opened = intent.resolveActivity(pm) != null &&
+            runCatching { getApplication<Application>().startActivity(intent) }.isSuccess
+        if (!opened) showHint("没有可用的浏览器，打不开项目主页", HINT_LONG_MS)
+    }
+
+    /**
+     * 分享应用：把两个下载渠道一起发出去。
+     * 只发 GitHub 链接在国内等于没发——对方多半打不开，所以网盘链接和提取码必须一起带上。
+     */
+    private fun shareApp() {
+        val version = _ui.value.deviceInfo.versionName
+        val text = buildString {
+            appendLine("SAGE 按键机 v$version")
+            appendLine("把安卓手机变成一台按键机：方向键 + 软键 + T9 九宫格，老人也能按得动。")
+            appendLine()
+            appendLine("国内网盘（推荐）：$PROJECT_PAN_URL")
+            appendLine("提取码：$PROJECT_PAN_PASSWORD")
+            appendLine("GitHub：$PROJECT_GITHUB_URL")
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "SAGE 按键机 v$version")
+            putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = Intent.createChooser(send, "分享到").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val opened = runCatching { getApplication<Application>().startActivity(chooser) }.isSuccess
+        if (!opened) showHint("找不到可以分享的应用", HINT_LONG_MS)
     }
 
     private fun openAbout() {
@@ -1422,8 +1541,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 screen = Screen.ABOUT,
                 aboutIndex = 0,
-                aboutLegal = false,
+                aboutSection = 0,
                 factoryArmed = false,
+                crashCount = CrashLogger.count(getApplication()),
                 deviceInfo = info
             )
         }
@@ -1448,6 +1568,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
         }
+        // v1.3.0：更新日志搬进「关于应用」，设置这里只剩九项，8 是无障碍服务
         val target = when (index) {
             0 -> Screen.SETTINGS_SOUND
             1 -> Screen.SETTINGS_PROFILE
@@ -1455,8 +1576,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             3 -> Screen.SETTINGS_NETWORK
             4 -> Screen.SETTINGS_BATTERY
             5 -> Screen.SETTINGS_TTS
-            8 -> Screen.SETTINGS_ACCESSIBILITY
-            else -> Screen.SETTINGS_CHANGELOG
+            else -> Screen.SETTINGS_ACCESSIBILITY
         }
         _ui.update {
             it.copy(
@@ -1769,15 +1889,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             2 -> openVideoList()
             3 -> openGallery()
-            // 每次进相机都从拍照模式干净开始，不沿用上次的录像状态
-            else -> _ui.update {
-                it.copy(
-                    screen = Screen.CAMERA,
-                    cameraVideoMode = false,
-                    cameraRecording = false,
-                    cameraMessage = ""
-                )
-            }
+            // 每次进相机都从拍照模式干净开始，并在这里同步真实权限状态
+            else -> requestCamera()
         }
     }
 
@@ -2391,7 +2504,13 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val pm = getApplication<Application>().packageManager
         val opened = intent.resolveActivity(pm) != null &&
             runCatching { getApplication<Application>().startActivity(intent) }.isSuccess
-        if (!opened) showHint("本机没有可用的看图应用", HINT_LONG_MS)
+        if (opened) {
+            // 已经把图交给系统了，App 内的看图页就别再挂在栈上——
+            // 否则从系统图库返回，会先看到 App 自己那个看图界面，要按两次才回到列表（窗口叠加感）。
+            _ui.update { it.copy(screen = Screen.GALLERY_LIST) }
+        } else {
+            showHint("本机没有可用的看图应用", HINT_LONG_MS)
+        }
     }
 
     /** 看图页点图片：与确认键、左软键同一个动作，交给系统图库看大图 */
@@ -2478,13 +2597,20 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- CameraX ----
 
-    /** 进入相机页：确认权限状态，就绪则交给 Compose 绑定 CameraX */
+    /**
+     * 进入相机页：**先把权限状态与系统实际权限对齐**，再切界面。
+     *
+     * 之前多媒体菜单是直接 `screen = CAMERA`，cameraPermission 仍然是初始值，
+     * 于是第一次按「拍照」被当成「还没授权」而转去申请权限——相机没拍、也没有任何提示，
+     * 用户看到的就是「点了没反应」。
+     */
     private fun requestCamera() {
         val granted = ContextCompat.checkSelfPermission(
             getApplication<Application>(), Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
         _ui.update {
             it.copy(
+                screen = Screen.CAMERA,
                 cameraPermission = if (granted) PermissionState.GRANTED else PermissionState.NOT_REQUESTED,
                 cameraVideoMode = false,
                 cameraRecording = false,
@@ -2510,9 +2636,18 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     /** 相机确认键：拍照模式拍一张；录像模式开始/停止录像 */
     private fun activateCamera() {
         val state = _ui.value
-        if (state.cameraPermission != PermissionState.GRANTED) {
+        // 用真实权限而不是 UiState 快照：状态可能还没从系统回调同步过来，
+        // 那种情况下按「拍照」只会静默转去申请权限，用户以为按键坏了
+        val granted = ContextCompat.checkSelfPermission(
+            getApplication<Application>(), Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            _ui.update { it.copy(cameraPermission = PermissionState.NOT_REQUESTED) }
             requestCameraPermission()
             return
+        }
+        if (state.cameraPermission != PermissionState.GRANTED) {
+            _ui.update { it.copy(cameraPermission = PermissionState.GRANTED) }
         }
         if (!state.cameraVideoMode) {
             _ui.update { it.copy(cameraPhotoTick = it.cameraPhotoTick + 1) }
@@ -2520,6 +2655,35 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(cameraRecordStopTick = it.cameraRecordStopTick + 1) }
         } else {
             _ui.update { it.copy(cameraRecordStartTick = it.cameraRecordStartTick + 1) }
+        }
+    }
+
+    private fun moveMoreApp(step: Int) {
+        _ui.update {
+            if (MORE_APPS.isEmpty()) it
+            else it.copy(moreAppIndex = wrap(it.moreAppIndex + step, MORE_APPS.size))
+        }
+    }
+
+    /**
+     * 打开「更多应用」里的一条。
+     * 用浏览器（ACTION_VIEW + http/https）而不是 WebView：这些页面本来就给手机浏览器做的，
+     * 塞进几厘米见方的屏幕里反而难用。没有浏览器时明确说一句，不要静默失败。
+     */
+    private fun openMoreApp(index: Int) {
+        val app = MORE_APPS.getOrNull(index) ?: return
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(app.url))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pm = getApplication<Application>().packageManager
+        val opened = intent.resolveActivity(pm) != null &&
+            runCatching { getApplication<Application>().startActivity(intent) }.isSuccess
+        if (!opened) {
+            showHint("没有可用的浏览器，打不开「${app.name}」", HINT_LONG_MS)
+            return
+        }
+        if (app.password.isNotEmpty()) {
+            // 网盘需要手动输提取码，先把码亮出来，省得用户回头再找
+            showHint("提取码 ${app.password}，请在网页里填入", HINT_LONG_MS)
         }
     }
 
@@ -3307,19 +3471,28 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * 读一个目录并切过去。列举放在 IO 线程：目录里几千个文件时主线程会卡住按键。
+     *
      * [resetCursor] 为 false 时保留光标位置（回前台重扫时用），越界则夹回范围内。
+     * [focusName] 指定要定位到的条目名——从子目录退回上级时用它把光标停回刚才那个目录，
+     * 否则「返回上一级」会回到列表第一项，用户得重新找自己在哪。
      */
-    private fun loadFileDir(path: String, resetCursor: Boolean) {
+    private fun loadFileDir(path: String, resetCursor: Boolean, focusName: String? = null) {
         if (path.isEmpty()) return
         viewModelScope.launch {
             val entries = withContext(Dispatchers.IO) { readDir(path) }
             _ui.update {
+                val focusIndex = focusName?.let { name ->
+                    entries.indexOfFirst { it.name == name }
+                } ?: -1
                 it.copy(
                     screen = Screen.FILE_MANAGER,
                     filePath = path,
                     fileEntries = entries,
-                    fileIndex = if (resetCursor) 0
-                    else it.fileIndex.coerceIn(0, (entries.size - 1).coerceAtLeast(0)),
+                    fileIndex = when {
+                        focusIndex >= 0 -> focusIndex
+                        resetCursor -> 0
+                        else -> it.fileIndex.coerceIn(0, (entries.size - 1).coerceAtLeast(0))
+                    },
                     fileMenuOpen = false,
                     fileDeleteArmed = false
                 )
@@ -3346,13 +3519,25 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
      * 不允许爬出 [fileRoot]：越界之后读到的只会是空目录，退到一个「看起来什么都没有」的地方
      * 会让人以为文件丢了。返回 false 表示已经在根目录，由调用方决定退回主菜单。
      */
+    /**
+     * 回上一级目录。返回 false 表示「已经到根了」，由调用方决定退回主菜单。
+     *
+     * 两个曾经的 bug：
+     * 1. 原来用 `parent.absolutePath.startsWith(fileRoot)` 判断边界，在根目录时 parent 在 root 之外，
+     *    返回 false —— 但右软键分支只调了本函数、没有兜底，于是「根目录按返回毫无反应」。
+     * 2. 原来 resetCursor = true，退回上级光标跳到第一项，用户找不到刚才是从哪个目录出来的。
+     *    现在把当前目录名传进去定位。
+     */
     private fun fileParent(): Boolean {
         val path = _ui.value.filePath
         if (path.isEmpty()) return false
-        val parent = File(path).parentFile ?: return false
+        // 已经在根目录（或根之外），交给调用方回主菜单
+        if (path == fileRoot.absolutePath) return false
+        if (!path.startsWith(fileRoot.absolutePath)) return false
+        val current = File(path)
+        val parent = current.parentFile ?: return false
         if (parent.absolutePath == path) return false
-        if (!parent.absolutePath.startsWith(fileRoot.absolutePath)) return false
-        loadFileDir(parent.absolutePath, resetCursor = true)
+        loadFileDir(parent.absolutePath, resetCursor = false, focusName = current.name)
         return true
     }
 
@@ -3725,8 +3910,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val state = _ui.value
 
         if (state.screen == Screen.STANDBY) {
-            if (SageAccessibilityService.openRecents()) return
-            showHint("在「设置-无障碍服务」开启后，红键可打开后台", HINT_LONG_MS)
+            // v1.3.0：主页红键从「打开后台」改为「锁屏」——老人的使用习惯是先按红键合上机器
+            if (SageAccessibilityService.lockScreen()) return
+            showHint("在「设置-无障碍服务」开启后，主页红键可锁屏", HINT_LONG_MS)
             return
         }
 

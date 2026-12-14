@@ -1,7 +1,7 @@
 # 开发交接（给下一位接手的人 / AI）
 
 > 目标：读完这份文档，你能在不问原作者的情况下改功能、跑构建、发版本。
-> 最后更新：2026-12-13，对应版本 **v1.0.0**（versionCode 100）。
+> 最后更新：2026-12-14，对应版本 **v1.3.0**（versionCode 130）。
 
 ---
 
@@ -48,7 +48,36 @@ export JAVA_HOME=/c/.../tools/jdk/jdk-17.0.2
 架构是 **单 Activity + MVVM/MVI**：`UiState` 是不可变 data class，`PhoneViewModel` 是唯一状态持有者，
 `ui/` 全部无状态。**不要在 Composable 里用 `remember` 存业务状态**——必须走 `UiState`，否则旋转/重建就丢。
 
-## 3. 必须知道的 10 个坑（都踩过）
+## 2.5 调试后门（debug 独有，验收必备）
+
+界面全靠触摸 + 软键驱动，一行行点下去既慢又容易被坐标带偏（密度、滚动位置都会变）。
+debug 构建提供广播直达，**release 里不生效**（`BuildConfig.DEBUG == false` 直接返回）：
+
+```bash
+# 注意必须带 -n 显式组件：Android 14+ 会拦掉只有 action 的隐式广播
+adb shell am broadcast -n com.sage.keyphone/.util.DebugNavReceiver \
+  -a com.sage.keyphone.DEBUG_NAV --es screen ABOUT
+
+# 支持的名字：STANDBY MENU SETTINGS ABOUT CHANGELOG PRIVACY LICENSE
+#            FILE_MANAGER APP_MORE APP_LIST CAMERA GALLERY_LIST
+#            TOOLS CALCULATOR MEDIA MUSIC_LIST CONTACTS SMS_LIST CALL_LOG
+
+# 重置引导（下次启动重走一遍）
+adb shell am broadcast -n com.sage.keyphone/.util.DebugNavReceiver \
+  -a com.sage.keyphone.DEBUG_NAV --es action RESET_ONBOARDING
+```
+
+取真实控件坐标用 `uiautomator dump`，**不要靠截图比例估算**——
+`wm size` 是 900×1600 时，`screencap` 出来的图可能被放大到别的尺寸，按比例折算会点偏：
+
+```bash
+adb shell uiautomator dump /sdcard/ui.xml
+adb shell "cat /sdcard/ui.xml" | tr '<' '\n' | grep -oE 'text="[^"]*"[^/]*bounds="\[[0-9,]+\]\[[0-9,]+\]"'
+```
+
+（Git Bash 下 `adb shell` 的 `/sdcard` 会被 MSYS 转成 Windows 路径，前面加 `MSYS_NO_PATHCONV=1`。）
+
+## 3. 必须知道的 13 个坑（都踩过）
 
 1. **红键有三档语义**，改之前先看 `onRedKey()`：
    待机 = 开最近任务；输入界面 = 退出输入（内容保留）；工具子页面 = 退工具菜单；其余 = 回主页。
@@ -75,6 +104,14 @@ export JAVA_HOME=/c/.../tools/jdk/jdk-17.0.2
    否则退出后摄像头还在采集、耗电。
 10. **别在按键路径上查数据库**。历史上每按一个数字查一次 Room + ContactsContract，11 位号码 = 22 次查询，会卡。
     现在是纯内存匹配 `UiState.contacts`，首次进入后台读一次系统联系人。
+11. **跑马灯别再换回 `basicMarquee`**。它依赖 Text 测量出的溢出状态，而 `Mono` 固定了
+    `overflow = TextOverflow.Ellipsis`，文字在测量阶段就被截断，marquee 判定「没溢出」，永远不滚。
+    这个 bug 挂了三个版本。要滚动就用 `ui/ScrollingText.kt`（自己量宽度 + `graphicsLayer` 平移）。
+12. **相机预览必须是 `ImplementationMode.COMPATIBLE`**。默认的 PERFORMANCE 模式走 SurfaceView，
+    独立于窗口图层，会把 Compose 画的拍照白闪、提示文字全部盖住——表现就是「点了拍照没反应」。
+13. **权限别信 UiState 快照**。`activateCamera()` 曾经判断 `cameraPermission == GRANTED` 才拍照，
+    而从多媒体菜单进相机没同步这个字段，导致第一次点「拍照」被转成权限申请、静默吞掉。
+    现在权限一律用 `ContextCompat.checkSelfPermission` 实时查。
 
 ## 4. 构建与发版
 
@@ -166,7 +203,9 @@ clone 到别处、系统装了标准 Android SDK 也能跑，只是首次可能�
 
 改完按键/界面后至少过一遍：
 
-- [ ] 主页：红键（最近任务/提示）、下键（通知栏）、右键（我的应用）、左软键（通知）、右软键（通讯录）
+- [ ] 主页：红键（锁屏/提示）、左软键（后台/最近任务）、下键（通知栏）、右键（我的应用）、右软键（通讯录）
+- [ ] 多媒体 → 相机 → OK 拍照：必须出现「正在拍照…」和「照片已保存 · 相册/Pictures/SAGE」
+- [ ] 文件管理：根目录按返回能退出；进子目录再返回，光标停在刚才那个目录上
 - [ ] 主菜单：左软键切大图标/列表，重启 App 后视图保持
 - [ ] 工具 → 计算器 → 红键 → 回到工具菜单（不是主页）
 - [ ] 工具 → 记事本列表 → 红键 → 回到工具菜单，光标停在记事本
