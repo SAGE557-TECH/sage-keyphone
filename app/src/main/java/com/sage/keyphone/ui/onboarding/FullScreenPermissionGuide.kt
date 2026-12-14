@@ -99,6 +99,7 @@ fun FullScreenPermissionGuide(
                     onAgreedChange = { policyAgreed = it }
                 )
                 PermissionManager.Step.PERMISSIONS -> PermissionsPage(notice)
+                PermissionManager.Step.QUICK_CONTACTS -> QuickContactsPage()
                 PermissionManager.Step.FEATURES -> FeaturesPage()
                 PermissionManager.Step.FINISH -> FinishPage(
                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
@@ -432,6 +433,8 @@ private fun GuideBottomButton(
         PermissionManager.Step.WELCOME -> "点击进入"
         PermissionManager.Step.POLICY -> "同意并继续"
         PermissionManager.Step.PERMISSIONS -> "一键允许"
+        // 这一页可设可跳，按钮就叫「下一步」
+        PermissionManager.Step.QUICK_CONTACTS -> "下一步"
         PermissionManager.Step.FEATURES -> "下一步"
         PermissionManager.Step.FINISH -> "开始使用"
     }

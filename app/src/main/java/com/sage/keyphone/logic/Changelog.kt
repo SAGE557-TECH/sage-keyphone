@@ -26,6 +26,20 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.3.2",
+            date = "2026-12-14",
+            summary = "控制中心改方格 · 常用号码一键拨",
+            highlights = listOf(
+                "控制中心改成 4 列 2 行方格，八项一屏看得清",
+                "去掉飞行模式、蓝牙、移动数据（这三项本来也只能跳系统页）",
+                "新增字体大小、闹钟两格；音乐格只留播放符号",
+                "自建闹钟删除，改成一键打开系统闹钟",
+                "常用联系人：待机按 1~9 直接显示是谁，绿键拨出",
+                "常用号码可在引导里设置，也可在「设置-常用联系人」随时改",
+                "没设壁纸时主页文字改为深色，不再白字看淡"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.3.1",
             date = "2026-12-14",
             summary = "我的应用：常用页置顶",

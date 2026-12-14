@@ -91,7 +91,6 @@ import com.sage.keyphone.ui.media.RecorderListScreen
 import com.sage.keyphone.ui.media.RecorderScreen
 import com.sage.keyphone.ui.media.VideoListScreen
 import com.sage.keyphone.ui.media.VideoPlayerScreen
-import com.sage.keyphone.ui.tools.AlarmScreen
 import com.sage.keyphone.ui.tools.CalculatorScreen
 import com.sage.keyphone.ui.tools.CalendarScreen
 import com.sage.keyphone.ui.tools.NoteEditScreen
@@ -102,6 +101,8 @@ import com.sage.keyphone.ui.settings.ChangelogScreen
 import com.sage.keyphone.ui.settings.DisplaySettingsScreen
 import com.sage.keyphone.ui.settings.NetworkSettingsScreen
 import com.sage.keyphone.ui.settings.ProfileSettingsScreen
+import com.sage.keyphone.ui.settings.QuickContactPickScreen
+import com.sage.keyphone.ui.settings.QuickContactsScreen
 import com.sage.keyphone.ui.settings.SettingsMenuScreen
 import com.sage.keyphone.ui.settings.SoundSettingsScreen
 import com.sage.keyphone.ui.settings.TtsSettingsScreen
@@ -219,6 +220,8 @@ private fun ScreenContent(
         Screen.APP_MORE -> MoreAppsScreen(ui)
         Screen.CALL_LOG -> CallLogContent(ui)
         Screen.SETTINGS -> SettingsMenuScreen(ui)
+        Screen.SETTINGS_QUICK -> QuickContactsScreen(ui)
+        Screen.SETTINGS_QUICK_PICK -> QuickContactPickScreen(ui)
         Screen.TOOLS -> ToolsMenuScreen(ui)
         Screen.CALCULATOR -> CalculatorScreen(ui)
         Screen.CALENDAR -> CalendarScreen(ui)
@@ -227,7 +230,6 @@ private fun ScreenContent(
         Screen.STOPWATCH -> StopwatchScreen(ui)
         Screen.WORLD_CLOCK -> WorldClockScreen(ui)
         Screen.UNIT_CONVERTER -> UnitConverterScreen(ui)
-        Screen.ALARM -> AlarmScreen(ui)
         Screen.SETTINGS_SOUND -> SoundSettingsScreen(ui)
         Screen.SETTINGS_PROFILE -> ProfileSettingsScreen(ui)
         Screen.SETTINGS_DISPLAY -> DisplaySettingsScreen(ui)
@@ -276,12 +278,16 @@ private fun ScreenContent(
 private fun StandbyContent(clock: ClockInfo, ui: UiState) {
     // 壁纸「铺满」屏幕（Crop）：宁可裁掉一点边缘，也不要在左右/上下留黑边。
     // 并且**不再盖半透明遮罩**——遮罩会把整张图压暗，看起来像隔了层灰玻璃。
-    // 文字则改成二选一：按壁纸平均亮度判成深色底 → 纯白字，浅色底 → 纯黑字。
-    // 之前时间用纯白、通知条数用 0.8 透明白，同一个屏幕里出现两种白，就是用户说的「半黑半白」。
     val context = androidx.compose.ui.platform.LocalContext.current
     val darkImage = remember(ui.wallpaperUri) { mutableStateOf(true) }
     val hasWallpaper = ui.wallpaperUri.isNotEmpty()
-    val textColor = if (hasWallpaper && !darkImage.value) Color.Black else Color.White
+    // 三种情况分开：没壁纸（浅色屏底 → 墨色）、浅色壁纸（黑字）、深色壁纸（白字）。
+    // 之前没壁纸时也写白字，在浅色屏底上几乎看不见，这是「半黑半白」的另一个来源。
+    val textColor = when {
+        !hasWallpaper -> ScreenInk
+        !darkImage.value -> Color.Black
+        else -> Color.White
+    }
 
     Box(
         modifier = Modifier
@@ -307,19 +313,56 @@ private fun StandbyContent(clock: ClockInfo, ui: UiState) {
                 }
             )
         }
+
+        // 时间与确认条同在一个 Column 里：时间占满剩余高度、自然居中，
+        // 确认条被推到底部——不会盖住日期，也不会跑到左上角
         Column(
             modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Mono(clock.time, lcdSp(46f), textColor, FontWeight.Bold)
-            Spacer(Modifier.height(2.dp))
-            Mono("${clock.monthDay}  ${clock.weekday}", lcdSp(13f), textColor)
-            // 唯一的动态状态是未读通知条数，没有通知时整块不占高度。
-            // 颜色必须和上面两行完全一致，不能再单独调透明度
-            if (ui.notifications.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Mono("${ui.notifications.size} 条通知", lcdSp(9.5f), textColor)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Mono(clock.time, lcdSp(46f), textColor, FontWeight.Bold)
+                Spacer(Modifier.height(2.dp))
+                Mono("${clock.monthDay}  ${clock.weekday}", lcdSp(13f), textColor)
+                // 唯一的动态状态是未读通知条数，没有通知时整块不占高度。
+                // 颜色必须和上面两行完全一致，不能再单独调透明度
+                if (ui.notifications.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Mono("${ui.notifications.size} 条通知", lcdSp(9.5f), textColor)
+                }
+            }
+
+            // 常用联系人确认条：待机按了 1~9 里已绑定的数字后浮出来，
+            // 只显示这一个人（用户要求「点一下就知道是谁」），绿键才真正拨出，避免误触
+            ui.quickConfirmContact?.let { quick ->
+                Column(
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(9.dp))
+                        .padding(horizontal = 18.dp, vertical = 9.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Mono(
+                        text = "${quick.slot}  ${quick.name}",
+                        size = lcdSp(15f),
+                        color = Color.White,
+                        weight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Mono(quick.number, lcdSp(11.5f), Color.White)
+                    Spacer(Modifier.height(3.dp))
+                    Mono(
+                        "绿键拨打 · 红键取消",
+                        lcdSp(8.5f),
+                        Color.White.copy(alpha = 0.75f)
+                    )
+                }
             }
         }
     }

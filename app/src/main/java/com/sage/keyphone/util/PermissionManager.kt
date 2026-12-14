@@ -23,6 +23,7 @@ object PermissionManager {
         WELCOME,      // 欢迎页
         POLICY,       // 隐私政策声明（勾选同意）
         PERMISSIONS,  // 权限申请（一键申请所需运行时权限）
+        QUICK_CONTACTS, // v1.3.2：绑定 1~9 常用联系人（放在权限之后，因为要先能读通讯录）
         FEATURES,     // 特色介绍（HorizontalPager 三张卡）
         FINISH        // 开始使用
     }
@@ -141,7 +142,8 @@ object PermissionManager {
     fun next(step: Step): Step = when (step) {
         Step.WELCOME -> Step.POLICY
         Step.POLICY -> Step.PERMISSIONS
-        Step.PERMISSIONS -> Step.FEATURES
+        Step.PERMISSIONS -> Step.QUICK_CONTACTS
+        Step.QUICK_CONTACTS -> Step.FEATURES
         Step.FEATURES -> Step.FINISH
         Step.FINISH -> Step.FINISH
     }
@@ -151,7 +153,8 @@ object PermissionManager {
         Step.WELCOME -> null
         Step.POLICY -> Step.WELCOME
         Step.PERMISSIONS -> Step.POLICY
-        Step.FEATURES -> Step.PERMISSIONS
+        Step.FEATURES -> Step.QUICK_CONTACTS
+        Step.QUICK_CONTACTS -> Step.PERMISSIONS
         Step.FINISH -> Step.FEATURES
     }
 

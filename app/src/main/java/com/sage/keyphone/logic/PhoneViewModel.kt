@@ -259,10 +259,25 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     fun onDigit(digit: Char) {
         when (_ui.value.screen) {
             Screen.STANDBY -> {
-                _ui.update { it.copy(screen = Screen.DIAL, dialNumber = digit.toString()) }
-                prefetchContactsIfNeeded()
-                refreshDialMatchedName(digit.toString())
-                speak(digit.toString())
+                // v1.3.2：1~9 里绑了常用联系人，按一下就先把人显示出来（绿键才拨，防误触）；
+                // 没绑的照旧进拨号页面输入号码
+                val slot = digit.digitToIntOrNull() ?: 0
+                val quick = _ui.value.quickContacts.firstOrNull { it.slot == slot }
+                if (quick != null && _ui.value.quickConfirmSlot == 0) {
+                    _ui.update { it.copy(quickConfirmSlot = slot) }
+                    speak("${quick.name}，绿键拨打")
+                } else {
+                    _ui.update {
+                        it.copy(
+                            screen = Screen.DIAL,
+                            dialNumber = digit.toString(),
+                            quickConfirmSlot = 0
+                        )
+                    }
+                    prefetchContactsIfNeeded()
+                    refreshDialMatchedName(digit.toString())
+                    speak(digit.toString())
+                }
             }
             Screen.DIAL -> {
                 appendDial(digit.toString())
@@ -285,6 +300,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             Screen.CONTACT_EDIT -> typeContactEdit(digit)
             Screen.APP_LIST -> if (digit.isDigit()) appendAppQuery(digit)
+            Screen.SETTINGS_QUICK_PICK -> if (digit.isDigit()) {
+                _ui.update { it.copy(quickQuery = it.quickQuery + digit, contactIndex = 0) }
+            }
             Screen.MUSIC_LIST -> if (digit.isDigit()) appendMusicQuery(digit)
             Screen.NOTE_EDIT -> typeText(digit)
             Screen.CALCULATOR -> when (digit) {
@@ -557,7 +575,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         when (_ui.value.screen) {
             // 待机桌面：上键控制中心、下键下拉系统通知栏（v1.2.0 起不再有 App 内通知中心）
             Screen.STANDBY -> if (up) openControlCenter() else pullNotificationShade()
-            Screen.CONTROL_CENTER -> moveControl(step)
+            // 控制中心是 4×2 方格，上下键跨行（±4），到边界环绕
+            Screen.CONTROL_CENTER -> moveControlInGrid(dx = 0, dy = step)
             Screen.MENU -> moveMenu(step)
             Screen.TOOLS -> moveTool(step)
             Screen.CONTACTS -> if (!moveContactMenu(step)) moveContact(step)
@@ -573,12 +592,19 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SETTINGS_TTS -> moveTts(step)
             Screen.FILE_MANAGER -> if (!moveFileMenu(step)) moveFile(step)
             Screen.APP_MORE -> moveMoreApp(step)
+            // 常用联系人：九个位置等分一屏，直接环绕走
+            Screen.SETTINGS_QUICK -> _ui.update {
+                it.copy(quickSettingIndex = wrap(it.quickSettingIndex + step, com.sage.keyphone.util.QuickContacts.SLOTS))
+            }
+            Screen.SETTINGS_QUICK_PICK -> _ui.update {
+                val size = it.quickPickCandidates.size
+                if (size == 0) it else it.copy(contactIndex = wrap(it.contactIndex + step, size))
+            }
             Screen.SETTINGS_ACCESSIBILITY -> moveAccessibility(step)
             Screen.SETTINGS_CHANGELOG -> moveChangelog(step)
             Screen.STORAGE -> moveStorage(step)
             Screen.NOTE_LIST -> moveNote(step)
             Screen.WORLD_CLOCK -> moveWorld(step)
-            Screen.ALARM -> moveAlarm(step)
             Screen.CALENDAR -> shiftCalendar(yearStep = step)
             Screen.UNIT_CONVERTER -> shiftCategory(step)
             Screen.GAMES -> moveGame(step)
@@ -626,18 +652,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             // 主菜单：大图标视图一屏一项，左右键也能翻；列表模式仍只让上下键移动
             Screen.MENU -> if (_ui.value.menuGridView) moveMenu(step) else Unit
-            // 控制中心：只有本机能改的行才有左右动作，
-            // 情景模式换档、音量加减、亮度调档、音乐切歌，其余四行只能跳系统面板
-            Screen.CONTROL_CENTER -> when (_ui.value.controlIndex) {
-                ControlRow.PROFILE -> shiftProfile(step)
-                ControlRow.VOLUME -> stepVolume(step)
-                ControlRow.BRIGHTNESS -> shiftBrightness(step)
-                ControlRow.MUSIC -> shiftSong(step)
-                else -> Unit
-            }
+            // v1.3.2 改成方格后，方向键统一只负责移动光标，
+            // 取值靠 OK 键当场切换——方格布局里「左右」既可以是移动也可以是调值，
+            // 混在一起老人根本分不清，索性拆干净。
+            Screen.CONTROL_CENTER -> moveControlInGrid(dx = step, dy = 0)
             Screen.CALENDAR -> shiftCalendar(monthStep = step)
             Screen.UNIT_CONVERTER -> shiftPair(step)
-            Screen.ALARM -> if (left) shiftAlarmHour() else shiftAlarmMinute()
             Screen.SETTINGS_SOUND ->
                 if (_ui.value.soundMenuIndex >= 2) shiftRingtone(step)
             Screen.SETTINGS_DISPLAY -> when (_ui.value.displayIndex) {
@@ -706,9 +726,6 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(worldIndex = wrap(it.worldIndex + step, WORLD_CITY_COUNT)) }
     }
 
-    private fun moveAlarm(step: Int) {
-        _ui.update { it.copy(alarmIndex = wrap(it.alarmIndex + step, it.alarms.size)) }
-    }
 
     private fun wrap(index: Int, size: Int): Int = if (size <= 0) 0 else ((index % size) + size) % size
 
@@ -748,6 +765,17 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SETTINGS_CHANGELOG -> Unit
             Screen.FILE_MANAGER -> if (confirmFileMenu()) Unit else openSelectedFile()
             Screen.APP_MORE -> openMoreApp(_ui.value.moreAppIndex)
+            // 空格位：把光标那格变成「挑人」状态
+            Screen.SETTINGS_QUICK -> _ui.update {
+                it.copy(
+                    screen = Screen.SETTINGS_QUICK_PICK,
+                    quickPickSlot = it.quickSettingIndex + 1,
+                    quickQuery = "",
+                    contactIndex = 0
+                )
+            }
+            // 挑人页：把选中的联系人绑到这个位（快照姓名与号码）
+            Screen.SETTINGS_QUICK_PICK -> bindQuickContact()
             Screen.STORAGE -> activateStorageRow(_ui.value.storageIndex)
             // 显示设置第 4 行：选择壁纸
             Screen.SETTINGS_DISPLAY ->
@@ -758,7 +786,6 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.NOTE_LIST -> openNoteDetail()
             Screen.NOTE_EDIT -> saveNote()
             Screen.STOPWATCH -> toggleStopwatch()
-            Screen.ALARM -> toggleAlarm()
             Screen.GAMES -> enterGame(_ui.value.gameIndex)
             Screen.SNAKE -> toggleSnakePause()
             // 俄罗斯方块：确认键顺时针旋转
@@ -891,6 +918,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.CONTACT_EDIT -> saveEditingContact()
             // 「我的应用」左软键：把光标所在应用置顶 / 取消置顶
             Screen.APP_LIST -> togglePin()
+            // 常用联系人：左软键清掉这一位的绑定
+            Screen.SETTINGS_QUICK -> clearQuickContact()
             Screen.CALCULATOR -> calculatorClear()
             Screen.CALENDAR -> Unit
             Screen.NOTE_LIST -> startNewNote()
@@ -943,6 +972,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             Screen.CONTACT_EDIT -> backspaceContactEdit()
             Screen.APP_LIST -> if (_ui.value.appQuery.isEmpty()) back() else backspaceAppQuery()
+            Screen.SETTINGS_QUICK_PICK ->
+                if (_ui.value.quickQuery.isEmpty()) back()
+                else _ui.update { it.copy(quickQuery = it.quickQuery.dropLast(1), contactIndex = 0) }
             Screen.MUSIC_LIST -> if (_ui.value.musicQuery.isEmpty()) back() else backspaceMusicQuery()
             Screen.DIAL -> deleteLastDigit()
             Screen.MESSAGE_COMPOSER -> if (_ui.value.smsRecipientFocused) recipientBackspace() else deleteDraftChar()
@@ -987,7 +1019,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun back() {
         when (_ui.value.screen) {
-            Screen.STANDBY -> Unit
+            // 待机：有确认条就先收起它，别让老人卡在「按了没反应」的状态
+            Screen.STANDBY -> if (_ui.value.quickConfirmSlot != 0) {
+                _ui.update { it.copy(quickConfirmSlot = 0) }
+            } else {
+                Unit
+            }
             // 控制中心是从待机拉起来的浮层，返回就是回待机，不进主菜单
             Screen.CONTROL_CENTER -> _ui.update { it.copy(screen = Screen.STANDBY) }
             Screen.MENU -> _ui.update { it.copy(screen = Screen.STANDBY) }
@@ -1018,6 +1055,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(screen = Screen.CONTACTS, contactMenuOpen = false) }
             }
             Screen.APP_MORE -> _ui.update { it.copy(screen = Screen.MENU) }
+            Screen.SETTINGS_QUICK -> _ui.update { it.copy(screen = Screen.SETTINGS) }
+            Screen.SETTINGS_QUICK_PICK -> _ui.update {
+                it.copy(screen = Screen.SETTINGS_QUICK, quickQuery = "", quickPickSlot = 0)
+            }
             Screen.APP_LIST -> _ui.update {
                 it.copy(
                     screen = if (it.appListFromStandby) Screen.STANDBY else Screen.MENU,
@@ -1053,7 +1094,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(screen = Screen.NOTE_LIST, noteDraft = "", noteEditingAt = 0L) }
             }
             Screen.CALCULATOR, Screen.NOTE_LIST,
-            Screen.STOPWATCH, Screen.WORLD_CLOCK, Screen.UNIT_CONVERTER, Screen.ALARM ->
+            Screen.STOPWATCH, Screen.WORLD_CLOCK, Screen.UNIT_CONVERTER ->
                 _ui.update { it.copy(screen = Screen.TOOLS) }
             // 日历有两个入口：工具菜单里进就回工具，待机左方向键进就回待机
             Screen.CALENDAR -> _ui.update {
@@ -1189,11 +1230,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun activateControlRow() {
         when (_ui.value.controlIndex) {
-            ControlRow.AIRPLANE -> openSystemToggle(
-                open = { SystemIntents.openAirplaneSettings(getApplication()) },
-                message = "飞行模式要在系统设置里改"
-            )
-            // 确认键等于「换下一个模式」，与左右键一致，不多一次确认
+            // 确认键 = 换下一档，不用先进"编辑"再退出
             ControlRow.PROFILE -> shiftProfile(1)
             ControlRow.VOLUME -> toggleVolumeMute()
             ControlRow.BRIGHTNESS -> shiftBrightness(1)
@@ -1202,16 +1239,53 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 open = { SystemIntents.openWifiPanel(getApplication()) },
                 message = "WiFi 要在系统面板里开关"
             )
-            ControlRow.BLUETOOTH -> openSystemToggle(
-                open = { SystemIntents.openBluetoothSettings(getApplication()) },
-                message = "蓝牙要在系统面板里开关"
-            )
-            ControlRow.MOBILE_DATA -> openSystemToggle(
-                open = { SystemIntents.openMobileDataPanel(getApplication()) },
-                message = "移动数据要在系统面板里开关"
-            )
-            else -> toggleTorch()
+            ControlRow.TORCH -> toggleTorch()
+            // 字体大小：按一下换一档（小 → 标准 → 大 → 特大），立刻生效
+            ControlRow.FONT -> shiftUiScale(1)
+            // 闹钟：不再自己造一个，直接打开系统闹钟列表，省得两套闹钟互相打架
+            ControlRow.ALARM -> openSystemAlarm()
         }
+    }
+
+    /** 方格内移动光标：左右 ±1（行内环绕），上下 ±4（两行间环绕） */
+    private fun moveControlInGrid(dx: Int, dy: Int) {
+        _ui.update {
+            val columns = ControlRow.COLUMNS
+            val rows = (CONTROL_ROW_COUNT + columns - 1) / columns
+            val col = it.controlIndex % columns
+            val row = it.controlIndex / columns
+            val next = if (dx != 0) {
+                row * columns + wrap(col + dx, columns)
+            } else {
+                wrap(row + dy, rows) * columns + col
+            }
+            it.copy(controlIndex = next)
+        }
+    }
+
+    /**
+     * 打开系统闹钟列表。
+     *
+     * 之前本应用自己有一套闹钟（碰一下才响、只在本应用运行时有效），
+     * 和系统闹钟并存只会让老人困惑「到底哪个会响」。现在只做入口，响铃交给系统。
+     * 先试「显示闹钟列表」，不行再退到「新建闹钟」，最后退到时钟应用首页。
+     */
+    private fun openSystemAlarm() {
+        val context = getApplication<Application>()
+        val shown = runCatching {
+            context.startActivity(
+                android.content.Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+        if (shown) return
+        val fallback = runCatching {
+            context.startActivity(
+                android.content.Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+        if (!fallback) showHint("本机没有可用的闹钟应用", HINT_LONG_MS)
     }
 
     /** 跳系统面板的三个开关共用一套说辞：先提示为什么不能在这里改，再打开面板 */
@@ -1580,7 +1654,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             3 -> Screen.SETTINGS_NETWORK
             4 -> Screen.SETTINGS_BATTERY
             5 -> Screen.SETTINGS_TTS
-            else -> Screen.SETTINGS_ACCESSIBILITY
+            8 -> Screen.SETTINGS_ACCESSIBILITY
+            else -> Screen.SETTINGS_QUICK
         }
         _ui.update {
             it.copy(
@@ -1593,7 +1668,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 ttsIndex = if (target == Screen.SETTINGS_TTS) 0 else it.ttsIndex,
                 accessibilityIndex = if (target == Screen.SETTINGS_ACCESSIBILITY) 0 else it.accessibilityIndex,
                 // 每次进更新日志都从最新版本的第一行开始，不记忆上次看到哪
-                changelogIndex = if (target == Screen.SETTINGS_CHANGELOG) 0 else it.changelogIndex
+                changelogIndex = if (target == Screen.SETTINGS_CHANGELOG) 0 else it.changelogIndex,
+                quickSettingIndex = if (target == Screen.SETTINGS_QUICK) 0 else it.quickSettingIndex,
+                quickPickSlot = if (target == Screen.SETTINGS_QUICK) 0 else it.quickPickSlot,
+                quickQuery = if (target == Screen.SETTINGS_QUICK) "" else it.quickQuery
             )
         }
         if (target == Screen.SETTINGS_NETWORK) refreshNetwork()
@@ -1725,7 +1803,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             3 -> _ui.update { it.copy(screen = Screen.STOPWATCH) }
             4 -> _ui.update { it.copy(screen = Screen.WORLD_CLOCK, worldIndex = 0) }
             5 -> _ui.update { it.copy(screen = Screen.UNIT_CONVERTER) }
-            else -> _ui.update { it.copy(screen = Screen.ALARM, alarmIndex = 0) }
+            // 工具菜单第 7 项「闹钟」：不再进自建闹钟页，直接开系统的，
+            // 省得用户面对两套闹钟不知道哪个会响
+            else -> openSystemAlarm()
         }
     }
 
@@ -2662,6 +2742,33 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 挑人页确认：把当前联系人绑到 quickPickSlot */
+    private fun bindQuickContact() {
+        val state = _ui.value
+        if (state.quickPickSlot !in 1..com.sage.keyphone.util.QuickContacts.SLOTS) return
+        val contact = state.quickPickCandidates.getOrNull(state.contactIndex) ?: return
+        val next = com.sage.keyphone.util.QuickContacts.bind(
+            getApplication(), state.quickPickSlot, contact.name, contact.number
+        )
+        _ui.update {
+            it.copy(
+                quickContacts = next,
+                screen = Screen.SETTINGS_QUICK,
+                quickSettingIndex = state.quickPickSlot - 1,
+                quickQuery = "",
+                quickPickSlot = 0
+            )
+        }
+        showHint("${state.quickPickSlot} → ${contact.name}")
+    }
+
+    private fun clearQuickContact() {
+        val slot = _ui.value.quickSettingIndex + 1
+        val next = com.sage.keyphone.util.QuickContacts.clear(getApplication(), slot)
+        _ui.update { it.copy(quickContacts = next) }
+        showHint("已清除 $slot 号")
+    }
+
     private fun moveMoreApp(step: Int) {
         _ui.update {
             if (MORE_APPS.isEmpty()) it
@@ -3044,34 +3151,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------------------------------------------------------------- 闹钟（仅界面）
 
-    private fun toggleAlarm() {
-        _ui.update { state ->
-            val index = state.alarmIndex.coerceIn(0, state.alarms.lastIndex)
-            val updated = state.alarms.toMutableList()
-            updated[index] = updated[index].copy(enabled = !updated[index].enabled)
-            state.copy(alarms = updated)
-        }
-    }
 
     /** 左键：小时 +1，23 之后回到 0 */
-    private fun shiftAlarmHour() {
-        _ui.update { state ->
-            val index = state.alarmIndex.coerceIn(0, state.alarms.lastIndex)
-            val updated = state.alarms.toMutableList()
-            updated[index] = updated[index].copy(hour = (updated[index].hour + 1) % 24)
-            state.copy(alarms = updated)
-        }
-    }
 
     /** 右键：分钟 +5，55 之后回到 0 */
-    private fun shiftAlarmMinute() {
-        _ui.update { state ->
-            val index = state.alarmIndex.coerceIn(0, state.alarms.lastIndex)
-            val updated = state.alarms.toMutableList()
-            updated[index] = updated[index].copy(minute = (updated[index].minute + 5) % 60)
-            state.copy(alarms = updated)
-        }
-    }
 
     // ---------------------------------------------------------------- 通讯录
 
@@ -3855,6 +3938,20 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
      * 屏幕软键与物理 KEYCODE_CALL 都走这里，行为始终一致。
      */
     fun onGreenKey() {
+        // 待机确认条：绿键把这个常用联系人拨出去
+        val quick = _ui.value.quickConfirmContact
+        if (_ui.value.screen == Screen.STANDBY && quick != null) {
+            _ui.update {
+                it.copy(
+                    quickConfirmSlot = 0,
+                    screen = Screen.DIAL,
+                    dialNumber = quick.number,
+                    dialMatchedName = quick.name
+                )
+            }
+            onDial()
+            return
+        }
         if (currentDialNumber().isNotEmpty()) {
             onDial()
             return
@@ -3881,7 +3978,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun isToolSubScreen(screen: Screen): Boolean = when (screen) {
         Screen.CALCULATOR, Screen.NOTE_LIST, Screen.STOPWATCH,
-        Screen.WORLD_CLOCK, Screen.UNIT_CONVERTER, Screen.ALARM, Screen.CALENDAR -> true
+        Screen.WORLD_CLOCK, Screen.UNIT_CONVERTER, Screen.CALENDAR -> true
         else -> false
     }
 
@@ -4019,6 +4116,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 从系统设置页返回时权限可能已变更，回到前台再核对一次 */
     fun onHostResume() {
+        // 每次回到前台都重读一次常用联系人：号码可能在系统通讯录里被改过
+        _ui.update {
+            it.copy(quickContacts = com.sage.keyphone.util.QuickContacts.load(getApplication()))
+        }
         val contactsGranted = ContextCompat.checkSelfPermission(
             getApplication(),
             Manifest.permission.READ_CONTACTS

@@ -1,33 +1,48 @@
 package com.sage.keyphone.ui.shortcuts
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sage.keyphone.logic.CONTROL_ROWS
-import com.sage.keyphone.logic.CONTROL_ROW_COUNT
 import com.sage.keyphone.logic.ControlRow
 import com.sage.keyphone.logic.UiState
 import com.sage.keyphone.ui.HairLine
 import com.sage.keyphone.ui.Mono
-import com.sage.keyphone.ui.ValueRow
 import com.sage.keyphone.ui.theme.ScreenDim
+import com.sage.keyphone.ui.theme.ScreenInk
+import com.sage.keyphone.ui.theme.ScreenLight
 import com.sage.keyphone.ui.theme.lcdSp
 
 /**
- * 控制中心（待机按 ↑ 进入），九行顺序：
- * 飞行模式、情景模式、音量、亮度、音乐、WiFi、蓝牙、数据、手电筒。
+ * 控制中心（待机按 ↑ 进入），v1.3.2 改成 **4 列 × 2 行方格**：
  *
- * 每一行的取值都来自系统真值：读不到就写「需权限」「不支持」，不画假开关。
- * 本机能改的（情景模式、音量、亮度、音乐）按下去当场变；
- * 只有系统能改的（飞行模式、WiFi、蓝牙、数据）按下去送到系统面板，
- * 顶部右侧那行小字会提前说明这一行现在是「◀▶ 换档」还是「OK 去设置」。
+ * ```
+ * 情景模式   音量    亮度    音乐
+ * WiFi     手电筒   字体    闹钟
+ * ```
+ *
+ * 为什么换掉原来的九行列表：飞行模式、蓝牙、移动数据这三行第三方应用根本改不了，
+ * 按下去只会跳到系统页，对老人就是「按一下就不知道跑哪去了」。换成方格后信息密度更高，
+ * 一屏八个都看得见，也不再需要留一行小字解释「这行是换档还是去设置」。
+ *
+ * 按键语义也跟着简化：**方向键只移动光标，取值一律靠 OK 当场切换**。
+ * 方格布局里「左右」既可能是移动也可能是调值，混在一起老人分不清。
  */
 @Composable
 fun ControlCenterScreen(ui: UiState) {
@@ -36,85 +51,123 @@ fun ControlCenterScreen(ui: UiState) {
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Mono("控制中心", lcdSp(11f), ScreenDim)
+            Mono("控制中心", lcdSp(10f), ScreenDim)
             Spacer(Modifier.weight(1f))
-            Mono(actionHint(ui.controlIndex), lcdSp(9f), ScreenDim)
+            Mono(actionHint(ui.controlIndex), lcdSp(8.5f), ScreenDim)
         }
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(2.dp))
         HairLine()
-        // 九行必须一屏全放得下：用等分高度而不是 EvenList，
-        // 后者在放不下时会改成滚动，最后一行被裁掉半截——老人不会想到还能滚，
-        // 只会以为手电筒根本不存在。等分之后每行高度 = 可用高度 / 9，永远不会溢出。
+        Spacer(Modifier.height(3.dp))
         Column(Modifier.weight(1f)) {
-            repeat(CONTROL_ROW_COUNT) { index ->
-                ValueRow(
-                    title = CONTROL_ROWS[index],
-                    value = valueOf(ui, index),
-                    selected = index == ui.controlIndex,
-                    dense = true,
-                    // 没有闪光灯、蓝牙读不到时这一行变灰：表示「看到了但用不了」
-                    muted = !available(ui, index),
+            for (row in 0 until 2) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
                         .fillMaxWidth()
-                )
+                        .weight(1f)
+                ) {
+                    for (col in 0 until ControlRow.COLUMNS) {
+                        val index = row * ControlRow.COLUMNS + col
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .padding(2.dp)
+                        ) {
+                            ControlCell(
+                                title = CONTROL_ROWS[index],
+                                value = valueOf(ui, index),
+                                selected = index == ui.controlIndex,
+                                enabled = available(ui, index)
+                            )
+                        }
+                    }
+                }
             }
         }
+        Spacer(Modifier.height(3.dp))
+        Mono("方向键移动 · OK 切换", lcdSp(8f), ScreenDim)
     }
 }
 
-/** 这一行在当前机器上是否可用 */
+@Composable
+private fun ControlCell(
+    title: String,
+    value: String,
+    selected: Boolean,
+    enabled: Boolean
+) {
+    val textColor = when {
+        selected -> ScreenLight
+        enabled -> ScreenInk
+        else -> ScreenDim.copy(alpha = 0.55f)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (selected) ScreenInk else Color.Transparent, RoundedCornerShape(6.dp))
+            .border(
+                1.dp,
+                if (selected) ScreenInk else ScreenInk.copy(alpha = 0.20f),
+                RoundedCornerShape(6.dp)
+            )
+            .padding(horizontal = 2.dp, vertical = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Mono(
+            text = title,
+            size = lcdSp(8.5f),
+            color = if (selected) ScreenLight.copy(alpha = 0.78f) else ScreenDim,
+            align = androidx.compose.ui.text.style.TextAlign.Center
+        )
+        Spacer(Modifier.height(3.dp))
+        Mono(
+            text = value,
+            size = lcdSp(11f),
+            color = textColor,
+            weight = FontWeight.Bold,
+            align = androidx.compose.ui.text.style.TextAlign.Center
+        )
+    }
+}
+
+/** 这一格在当前机器上是否可用（没有闪光灯时手电筒置灰，表示「看到了但用不了」） */
 private fun available(ui: UiState, index: Int): Boolean = when (index) {
     ControlRow.TORCH -> ui.torchAvailable
-    ControlRow.BLUETOOTH -> ui.bluetoothReadable
     else -> true
 }
 
-/**
- * 光标所在行的按键说明。
- * 九行里有一半只能跳系统面板，不提前写清楚，用户会以为▲▼把这一行的开关按坏了。
- */
+/** 光标所在格的按键说明：只有 WiFi 和闹钟会跳出本应用，提前讲清楚 */
 private fun actionHint(index: Int): String = when (index) {
-    ControlRow.AIRPLANE -> "OK 去设置"
-    ControlRow.PROFILE -> "◀▶ 换模式"
-    ControlRow.VOLUME -> "◀▶ 音量"
-    ControlRow.BRIGHTNESS -> "◀▶ 亮度"
-    ControlRow.MUSIC -> "◀▶ 切歌"
-    ControlRow.WIFI -> "OK 去设置"
-    ControlRow.BLUETOOTH -> "OK 去设置"
-    ControlRow.MOBILE_DATA -> "OK 去设置"
-    else -> ""
+    ControlRow.WIFI, ControlRow.ALARM -> "OK 去设置"
+    else -> "OK 切换"
 }
 
 /**
- * 每行右侧的取值文案。
- * 音乐行显示歌名而不是「开/关」：老人要的是「现在放的是哪首」，
- * 有没有声音听得到，不必再写一遍。
+ * 每格下方的取值文案。
+ * 方格只有四分之一屏宽，所以一律用最短的说法：歌名在这里放不下，只写播放状态。
  */
 private fun valueOf(ui: UiState, index: Int): String = when (index) {
-    ControlRow.AIRPLANE -> if (ui.airplaneMode) "开" else "关"
     ControlRow.PROFILE -> ui.profile.label
-    // 0/15 这样的真实读数比「大/中/小」有用；静音时直接写静音
     ControlRow.VOLUME -> if (ui.volumeMuted) "静音" else "${ui.volumeLevel}/${ui.volumeMax}"
     ControlRow.BRIGHTNESS -> "${ui.brightness} 档"
+    // 音乐格只用符号：格子太窄，写歌名会被截断，写「播放/暂停」又和图标重复。
+    // ♪ 未选歌、▶ 正在放、‖ 暂停——三个符号一眼能分清
     ControlRow.MUSIC -> {
         val song = ui.playingSong
         when {
-            song == null -> "未选歌"
-            ui.musicPlaying -> "▶ ${song.name}"
-            else -> "‖ ${song.name}"
+            song == null -> "♪"
+            ui.musicPlaying -> "▶"
+            else -> "‖"
         }
     }
     ControlRow.WIFI -> if (ui.wifiOn) "开" else "关"
-    ControlRow.BLUETOOTH -> when {
-        !ui.bluetoothReadable -> "需权限"
-        ui.bluetoothOn -> "开"
-        else -> "关"
-    }
-    ControlRow.MOBILE_DATA -> if (ui.mobileDataOn) "开" else "关"
-    else -> when {
+    ControlRow.TORCH -> when {
         !ui.torchAvailable -> "不支持"
         ui.torchOn -> "开"
         else -> "关"
     }
+    ControlRow.FONT -> ui.uiScale.label
+    // 读系统闹钟要权限，这里不假装显示时间，只做入口
+    else -> "查看"
 }

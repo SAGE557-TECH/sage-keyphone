@@ -29,6 +29,10 @@ enum class Screen {
     APP_LIST,
     /** v1.3.0：主菜单「更多应用」——几个外部工具的入口，点开用浏览器访问 */
     APP_MORE,
+    /** v1.3.2：常用联系人快捷键列表（1~9） */
+    SETTINGS_QUICK,
+    /** v1.3.2：给某个快捷键挑一个联系人 */
+    SETTINGS_QUICK_PICK,
     CALL_LOG,
     SETTINGS,
     SETTINGS_SOUND,
@@ -52,7 +56,6 @@ enum class Screen {
     STOPWATCH,
     WORLD_CLOCK,
     UNIT_CONVERTER,
-    ALARM,
     STORAGE,
     ABOUT,
     GAMES,
@@ -144,13 +147,6 @@ data class CallRecord(
 data class Note(
     val content: String,
     val timestamp: Long
-)
-
-/** 闹钟条目：仅界面模拟，不调度系统闹钟 */
-data class AlarmEntry(
-    val hour: Int,
-    val minute: Int,
-    val enabled: Boolean
 )
 
 /**
@@ -249,7 +245,7 @@ val TOOL_ITEMS: List<String> = listOf(
  */
 val SETTING_CATEGORIES: List<String> = listOf(
     "声音与振动", "情景模式", "显示设置", "网络与连接", "电池与省电", "语音播报",
-    "存储", "关于", "无障碍服务"
+    "存储", "关于", "无障碍服务", "常用联系人"
 )
 
 /** 语音播报页两行：总开关（可切）、引擎状态（只读，念出来也没意义） */
@@ -271,12 +267,20 @@ val STORAGE_ACTIONS: List<String> = listOf("清空通话记录", "清理媒体�
  * 飞行模式、Wi-Fi、蓝牙、移动数据属于只有系统能改的开关，只能把用户送到系统面板，
  * 但显示的仍是读到的真值，不画假开关。
  */
+/**
+ * 控制中心改成方格（v1.3.2）：4 列 × 2 行共 8 格。
+ *
+ * 移除了飞行模式、蓝牙、移动数据——这三个第三方应用根本改不了，按下去只会跳系统页，
+ * 对老人就是「按一下就不知道跑哪去了」。空出来的位置给了字体大小和闹钟，
+ * 是老人更可能真的会用的东西。
+ */
 val CONTROL_ROWS: List<String> = listOf(
-    "飞行模式", "情景模式", "音量", "亮度", "音乐", "WiFi", "蓝牙", "数据", "手电筒"
+    "情景模式", "音量", "亮度", "音乐",
+    "WiFi", "手电筒", "字体", "闹钟"
 )
 
-/** 控制中心行数，按键路由与界面渲染共用 */
-const val CONTROL_ROW_COUNT: Int = 9
+/** 控制中心的格子总数，按键路由与界面渲染共用 */
+const val CONTROL_ROW_COUNT: Int = 8
 
 /**
  * 控制中心各行的下标。
@@ -284,19 +288,20 @@ const val CONTROL_ROW_COUNT: Int = 9
  * 按键路由与界面文案都引用它，改顺序只需要动上面那个列表。
  */
 object ControlRow {
-    const val AIRPLANE = 0
-    const val PROFILE = 1
-    const val VOLUME = 2
-    const val BRIGHTNESS = 3
-    const val MUSIC = 4
-    const val WIFI = 5
-    const val BLUETOOTH = 6
-    const val MOBILE_DATA = 7
-    const val TORCH = 8
+    const val PROFILE = 0
+    const val VOLUME = 1
+    const val BRIGHTNESS = 2
+    const val MUSIC = 3
+    const val WIFI = 4
+    const val TORCH = 5
+    const val FONT = 6
+    const val ALARM = 7
 
-    /** 这一行是不是「本机改不了、只能跳系统面板」的开关 */
-    fun isSystemOnly(index: Int): Boolean =
-        index == AIRPLANE || index == WIFI || index == BLUETOOTH || index == MOBILE_DATA
+    /** 方格列数：上下键换行时按这个宽度换算下标 */
+    const val COLUMNS = 4
+
+    /** 这一格是不是「本机改不了、只能跳系统面板」的（现在只剩 WiFi） */
+    fun isSystemOnly(index: Int): Boolean = index == WIFI
 }
 
 /** 铃声档位文案，左右键循环切换，确认键试听 */
@@ -384,12 +389,6 @@ val ABOUT_ROWS: List<String> = listOf(
 )
 
 /** 三条预设闹钟，仅作演示 */
-val DEFAULT_ALARMS: List<AlarmEntry> = listOf(
-    AlarmEntry(hour = 7, minute = 0, enabled = false),
-    AlarmEntry(hour = 12, minute = 30, enabled = false),
-    AlarmEntry(hour = 22, minute = 0, enabled = false)
-)
-
 /**
  * 单一 UI 状态。所有界面、光标位置、输入内容、开关与计时数据都在这里，
  * 放在 ViewModel 里用 StateFlow 暴露，配置变化（旋转、深色切换）不丢。
@@ -553,8 +552,6 @@ data class UiState(
     val converterCategory: Int = 0,
     val converterPair: Int = 0,
     val converterInput: String = "",
-    val alarms: List<AlarmEntry> = DEFAULT_ALARMS,
-    val alarmIndex: Int = 0,
 
     // ---- 游戏 ----
     val gameIndex: Int = 0,
@@ -693,6 +690,16 @@ data class UiState(
     val pinnedPackages: List<String> = emptyList(),
     /** 常用页自己的光标：与全部页的 appIndex 分开记，切回来还停在原处 */
     val pinIndex: Int = 0,
+    /** 常用联系人快捷键（1~9），按位序排列 */
+    val quickContacts: List<com.sage.keyphone.util.QuickContact> = emptyList(),
+    /** 待机上按了几号键、正在等绿键确认；0 表示没有待确认的 */
+    val quickConfirmSlot: Int = 0,
+    /** 常用联系人设置页的光标（0~8 对应 1~9） */
+    val quickSettingIndex: Int = 0,
+    /** 正在给哪个位挑人；0 表示不在挑选中 */
+    val quickPickSlot: Int = 0,
+    /** 挑选页的 T9 过滤条件 */
+    val quickQuery: String = "",
     /** 应用列表 T9 搜索条件 */
     val appQuery: String = "",
 
@@ -853,6 +860,20 @@ data class UiState(
     val pinnedAppList: List<AppInfo>
         get() = pinnedPackages.mapNotNull { pkg -> appList.firstOrNull { it.packageName == pkg } }
 
+    /** 待机确认条要显示的联系人；为空表示不显示 */
+    val quickConfirmContact: com.sage.keyphone.util.QuickContact?
+        get() = quickContacts.firstOrNull { it.slot == quickConfirmSlot }
+
+    /** 挑选页里按 T9 过滤后的联系人 */
+    val quickPickCandidates: List<ContactEntry>
+        get() = if (quickQuery.isEmpty()) {
+            contacts
+        } else {
+            contacts.filter {
+                it.searchDigits.contains(quickQuery) || it.name.contains(quickQuery, ignoreCase = true)
+            }
+        }
+
     /** 当前光标所在的应用（常用页看置顶表，全部页看过滤结果） */
     val currentApp: AppInfo?
         get() = if (appView == APP_VIEW_PINNED) {
@@ -964,6 +985,8 @@ data class UiState(
             // 列表类界面：中键就是「打开」，左键再写「选择」等于同一件事
             Screen.TOOLS, Screen.SETTINGS, Screen.GAMES, Screen.MEDIA,
             Screen.APP_MORE -> " "
+            // 常用联系人设置页：左软键清掉当前位
+            Screen.SETTINGS_QUICK -> "清除"
             // 「我的应用」左软键 = 置顶 / 取消置顶（一个动作，不做二级菜单）
             Screen.APP_LIST -> when {
                 currentApp == null -> " "
@@ -1037,12 +1060,14 @@ data class UiState(
             Screen.CONTACT_DETAIL, Screen.CALL_LOG -> "拨号"
             Screen.CONTACT_EDIT -> "切换"
             Screen.APP_LIST, Screen.APP_MORE -> "打开"
+            // 设置页是「选人去绑」，挑人页才是「绑定」
+            Screen.SETTINGS_QUICK -> "选择"
+            Screen.SETTINGS_QUICK_PICK -> "绑定"
             Screen.NOTE_LIST -> "查看"
             Screen.NOTE_EDIT -> "保存"
             Screen.CALCULATOR -> "等于"
             Screen.CALENDAR -> "今天"
             Screen.STOPWATCH -> "计时"
-            Screen.ALARM -> "开关"
             Screen.SNAKE -> "暂停"
             Screen.TETRIS -> "旋转"
             Screen.MUSIC_LIST, Screen.VIDEO_LIST -> "播放"
@@ -1065,7 +1090,8 @@ data class UiState(
             Screen.SETTINGS_ACCESSIBILITY -> if (accessibilityIndex == 0) " " else "执行"
             // 更新日志只读：中键不给假动作
             Screen.SETTINGS_CHANGELOG -> " "
-            Screen.CONTROL_CENTER -> "开关"
+            // 方格布局下 OK 是「换下一档」，不是开关
+            Screen.CONTROL_CENTER -> "切换"
             // 看图页中键 = 交给系统图库看大图；单位换算、短信详情没有确认动作
             Screen.GALLERY_VIEW -> "系统看图"
             Screen.UNIT_CONVERTER, Screen.SMS_DETAIL -> " "
