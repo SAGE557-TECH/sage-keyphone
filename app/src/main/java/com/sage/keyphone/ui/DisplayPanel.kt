@@ -273,6 +273,7 @@ private fun StandbyContent(clock: ClockInfo, ui: UiState) {
     // 遮罩会把整张图压暗，看起来像隔了层灰玻璃。
     // 文字则改成二选一：按壁纸平均亮度判成深色底 → 纯白字，浅色底 → 纯黑字。
     // 之前时间用纯白、通知条数用 0.8 透明白，同一个屏幕里出现两种白，就是用户说的「半黑半白」。
+    val context = androidx.compose.ui.platform.LocalContext.current
     val darkImage = remember(ui.wallpaperUri) { mutableStateOf(true) }
     val hasWallpaper = ui.wallpaperUri.isNotEmpty()
     val textColor = if (hasWallpaper && !darkImage.value) Color.Black else Color.White
@@ -284,12 +285,20 @@ private fun StandbyContent(clock: ClockInfo, ui: UiState) {
     ) {
         if (hasWallpaper) {
             coil.compose.AsyncImage(
-                model = ui.wallpaperUri,
+                // allowHardware(false) 是必须的：Coil 默认给 HARDWARE 位图，
+                // 而 HARDWARE 位图既不支持 getPixels()、也不能被软件 Canvas 缩放，
+                // 采样一开始就抛异常——异常发生在 onSuccess 回调里，直接闪退。
+                model = coil.request.ImageRequest.Builder(context)
+                    .data(ui.wallpaperUri)
+                    .allowHardware(false)
+                    .build(),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                 onSuccess = { state ->
-                    darkImage.value = state.result.drawable?.isDarkBackground() ?: true
+                    // 采样失败不影响显示：拿不到亮度就按深色壁纸处理（白字），绝不抛
+                    val luminance = state.result.drawable?.averageLuminanceOrNull()
+                    if (luminance != null) darkImage.value = luminance < 0.58
                 }
             )
         }
@@ -312,16 +321,30 @@ private fun StandbyContent(clock: ClockInfo, ui: UiState) {
 }
 
 /**
- * 判断壁纸是不是「深色底」，用于决定主页文字用纯白还是纯黑。
- * 缩到 16×16 采样求亮度，既快又不会被局部高光带偏。
- * 拿不到位图时返回 true（按深色处理，白色文字在机身黑底上总是可读的）。
+ * 估算壁纸平均亮度，用于决定主页文字用纯白还是纯黑。
+ *
+ * 缩到 16×16 采样，既快又不会被局部高光带偏。**任何一步出问题都返回 null**，
+ * 由调用方退回默认白字——壁纸只是装饰，绝不能因为它把应用弄崩。
+ *
+ * 特别注意 HARDWARE 配置的位图（Coil 在 Android 8+ 默认就是这么给的）：
+ * 既不能 `getPixels`，也不能被软件 `Canvas` 缩放，必须先拷成软件位图。
  */
-private fun android.graphics.drawable.Drawable.isDarkBackground(): Boolean {
-    val bitmap = (this as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return true
+private fun android.graphics.drawable.Drawable.averageLuminanceOrNull(): Double? = runCatching {
+    val bitmap = (this as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return@runCatching null
+    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@runCatching null
+
+    val soft = if (bitmap.config == android.graphics.Bitmap.Config.HARDWARE) {
+        bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: return@runCatching null
+    } else {
+        bitmap
+    }
     val side = 16
-    val small = android.graphics.Bitmap.createScaledBitmap(bitmap, side, side, true)
+    val small = android.graphics.Bitmap.createScaledBitmap(soft, side, side, true)
     val pixels = IntArray(side * side)
     small.getPixels(pixels, 0, side, 0, 0, side, side)
+    if (small !== soft) small.recycle()
+    if (soft !== bitmap) soft.recycle()
+
     var sum = 0.0
     for (p in pixels) {
         val r = (p shr 16) and 0xFF
@@ -329,9 +352,8 @@ private fun android.graphics.drawable.Drawable.isDarkBackground(): Boolean {
         val b = p and 0xFF
         sum += 0.299 * r + 0.587 * g + 0.114 * b
     }
-    val luminance = sum / pixels.size / 255.0
-    return luminance < 0.58
-}
+    sum / pixels.size / 255.0
+}.getOrNull()
 
 @Composable
 private fun MenuContent(ui: UiState) {
