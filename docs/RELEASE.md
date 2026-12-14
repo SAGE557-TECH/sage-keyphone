@@ -173,6 +173,25 @@ export ANDROID_HOME=/opt/android-sdk
 
 ## 7. 手动步骤（脚本不代做）
 
+### 7.0 谁做什么
+
+这条分工是维护者在 v1.3.0 定下的，**别再让脚本或 AI 去建 Release / 传网盘**：
+
+| 环节 | 由谁做 | 产出 |
+| --- | --- | --- |
+| 改版本号、CHANGELOG、应用内更新日志 | 开发（AI 可代做） | `app/build.gradle.kts`、`CHANGELOG.md`、`logic/Changelog.kt` |
+| 构建 + 校验 + 归档 | `scripts/release.sh` | `dist/*.apk` + SHA-256 |
+| commit / tag / push | 维护者确认后执行 | 版本库 |
+| **GitHub Release** | **维护者手动（网页）** | Release 页面 |
+| **国内网盘** | **维护者手动** | 网盘目录 |
+| Release 说明草稿 | 开发（AI 可代做） | `docs/releases/vX.Y.Z.md`，可直接粘贴 |
+
+为什么 Release 也手动：版本说明的措辞、要不要附 debug 包、要不要标记 pre-release，
+都是判断而不是流程；交给脚本只会多一层「发错了还得删」的风险。
+
+发版时向维护者交付的东西就四样：**构建好的 dist 包、SHA-256、可直接粘贴的 Release 说明、应用内更新日志**。
+
+
 ### 7.1 提交
 
 ```bash
@@ -199,11 +218,12 @@ git push origin v1.0.1
 或调试时误建了测试 tag，一次 `--tags` 就全上去了，清理起来很麻烦（远程 tag 删了，
 别人 clone 过的话本地还有）。
 
-### 7.4 建 GitHub Release 并上传 APK
+### 7.4 建 GitHub Release 并上传 APK（维护者手动）
 
-Web 界面最省事：仓库 → Releases → Draft a new release → 选 tag → 拖入 `dist/` 里的 APK → Publish。
+**首选网页操作**：仓库 → Releases → Draft a new release → 选 tag → 拖入 `dist/` 里的 APK →
+正文粘贴 `docs/releases/vX.Y.Z.md` 里分隔线以下的内容 → Publish。
 
-命令行方式（需要带 `Contents: write` 的 fine-grained PAT）：
+下面的命令行方式只在需要批量或脚本化时使用（**当前维护流程不使用**，留作参考）；
 
 ```bash
 # 创建 Release（中文正文用 python 生成 JSON，避免 shell 转义出错）

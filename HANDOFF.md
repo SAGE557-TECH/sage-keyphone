@@ -139,7 +139,9 @@ adb shell "cat /sdcard/ui.xml" | tr '<' '\n' | grep -oE 'text="[^"]*"[^/]*bounds
 | APK 签名指纹 ≠ `docs/signing/` 里的公钥证书 | 用错证书签名，用户以为是官方包 |
 | debug 包版本号 ≠ 当前版本 | **文件名是新的、内容是旧的**（最容易蒙混过关的串版本） |
 
-脚本**不替你做版本控制动作**，后面五步手动，故意的：
+脚本**不替你做版本控制动作**，后面五步手动，故意的。
+其中 **GitHub Release 与国内网盘都由维护者手动完成**——你只需要交付
+`dist/` 里的包、SHA-256、`docs/releases/vX.Y.Z.md` 草稿和应用内更新日志，不要调 API 建 Release：
 
 ```bash
 # 1. 提交
