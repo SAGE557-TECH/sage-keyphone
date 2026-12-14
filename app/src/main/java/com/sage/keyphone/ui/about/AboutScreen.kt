@@ -228,9 +228,10 @@ private val PRIVACY_LINES: List<String> = listOf(
 
 private val LICENSE_LINES: List<String> = listOf(
     "# 本应用",
-    "SAGE 按键机，源码公开在 GitHub：",
+    "SAGE 按键机，以 Apache License 2.0 发布，源码在 GitHub：",
     "github.com/SAGE557-TECH/sage-keyphone",
-    "可自由查阅、学习与提交改进（见仓库 CONTRIBUTING.md）。",
+    "可自由使用、修改与再分发，保留版权与许可声明即可。",
+    "参与改进见仓库 CONTRIBUTING.md。",
     "",
     "# 第三方组件",
     "以下组件随本应用一起分发，版权归各自作者所有：",
