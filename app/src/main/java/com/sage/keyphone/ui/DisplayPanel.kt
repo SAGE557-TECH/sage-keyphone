@@ -269,8 +269,8 @@ private fun ScreenContent(
 
 @Composable
 private fun StandbyContent(clock: ClockInfo, ui: UiState) {
-    // 壁纸按「完整显示」铺（Fit，不裁切），并且**不再盖半透明遮罩**——
-    // 遮罩会把整张图压暗，看起来像隔了层灰玻璃。
+    // 壁纸「铺满」屏幕（Crop）：宁可裁掉一点边缘，也不要在左右/上下留黑边。
+    // 并且**不再盖半透明遮罩**——遮罩会把整张图压暗，看起来像隔了层灰玻璃。
     // 文字则改成二选一：按壁纸平均亮度判成深色底 → 纯白字，浅色底 → 纯黑字。
     // 之前时间用纯白、通知条数用 0.8 透明白，同一个屏幕里出现两种白，就是用户说的「半黑半白」。
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -294,7 +294,7 @@ private fun StandbyContent(clock: ClockInfo, ui: UiState) {
                     .build(),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 onSuccess = { state ->
                     // 采样失败不影响显示：拿不到亮度就按深色壁纸处理（白字），绝不抛
                     val luminance = state.result.drawable?.averageLuminanceOrNull()
