@@ -60,9 +60,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sage.keyphone.ui.theme.lcdSp
-import com.sage.keyphone.logic.MENU_ITEMS
 import com.sage.keyphone.logic.PermissionState
 import com.sage.keyphone.logic.Screen
 import com.sage.keyphone.logic.UiState
@@ -70,6 +71,10 @@ import com.sage.keyphone.ui.theme.LocalUiScale
 import com.sage.keyphone.ui.theme.PhoneBody
 import com.sage.keyphone.ui.theme.ScreenBezel
 import com.sage.keyphone.ui.more.MoreAppsScreen
+import com.sage.keyphone.logic.APP_VIEW_ALL
+import com.sage.keyphone.logic.APP_VIEW_PINNED
+import com.sage.keyphone.logic.AppInfo
+import com.sage.keyphone.logic.MENU_ITEMS
 import com.sage.keyphone.ui.theme.ScreenDim
 import com.sage.keyphone.ui.theme.ScreenInk
 import com.sage.keyphone.ui.theme.ScreenLight
@@ -697,19 +702,26 @@ private fun ContactEditContent(ui: UiState, text: TextActions) {
     }
 }
 
+/**
+ * 我的应用（v1.3.1）。
+ *
+ * 两种视图，**左右方向键切换**：
+ * - 常用页（默认）：2 列 × 3 行格子，最多 6 个置顶应用，一屏放满不滚动。
+ *   老人常用的就那几个，打开就能按，不用在几十项里翻。
+ * - 全部页：原来的列表形态，可滚动，数字键搜索。
+ *
+ * 上下键在两页里都是**流式走**（1→2→3…），不为「2 列」单独设计横向移动——
+ * 按键机用户对「一列列往下」没有直觉，流式更省心；分两列是为了格子够宽、字够大。
+ */
 @Composable
 private fun AppListContent(ui: UiState) {
     val visible = ui.visibleAppList
     Column(Modifier.fillMaxSize()) {
-        val title = if (ui.appQuery.isEmpty()) {
-            "我的应用 ${visible.size}"
-        } else {
-            "搜 ${ui.appQuery}  ${visible.size} 条"
-        }
-        Mono(title, lcdSp(10f), ScreenDim)
-        Spacer(Modifier.height(4.dp))
+        AppListTabs(ui)
+        Spacer(Modifier.height(3.dp))
         when {
             ui.appListLoading -> MessageBlock(title = "读取中", detail = "正在扫描已安装的应用")
+            ui.appView == APP_VIEW_PINNED -> PinGrid(ui)
             visible.isEmpty() -> MessageBlock(title = "没有应用", detail = "按数字键搜索应用名称")
             else -> LcdList(
                 itemCount = visible.size,
@@ -723,6 +735,132 @@ private fun AppListContent(ui: UiState) {
                     selected = index == ui.appIndex
                 )
             }
+        }
+        if (ui.appView == APP_VIEW_ALL && ui.appQuery.isEmpty()) {
+            Mono("按选项键可把常用应用置顶 · 左右键切回常用", lcdSp(8.5f), ScreenDim)
+        }
+    }
+}
+
+/** 顶部页签：当前页实心加粗，另一页压暗；中间的 ←→ 提示这里可以切 */
+@Composable
+private fun AppListTabs(ui: UiState) {
+    val pinned = ui.pinnedAppList.size
+    val all = ui.visibleAppList.size
+    val onPinned = ui.appView == APP_VIEW_PINNED
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Mono(
+            text = "常用 $pinned",
+            size = lcdSp(10f),
+            color = if (onPinned) ScreenInk else ScreenDim.copy(alpha = 0.65f),
+            weight = if (onPinned) FontWeight.Bold else FontWeight.Normal
+        )
+        Spacer(Modifier.weight(1f))
+        Mono("←→", lcdSp(8f), ScreenDim.copy(alpha = 0.7f))
+        Spacer(Modifier.weight(1f))
+        Mono(
+            text = if (ui.appQuery.isEmpty()) "全部 $all" else "搜 ${ui.appQuery}  $all",
+            size = lcdSp(10f),
+            color = if (onPinned) ScreenDim.copy(alpha = 0.65f) else ScreenInk,
+            weight = if (onPinned) FontWeight.Normal else FontWeight.Bold
+        )
+    }
+}
+
+/** 常用页：2 列格子，按实际数量均分整屏高度 */
+@Composable
+private fun PinGrid(ui: UiState) {
+    val items = ui.pinnedAppList
+    if (items.isEmpty()) {
+        MessageBlock(title = "还没有常用应用", detail = "在全部页选中应用，按左软键「置顶」")
+        return
+    }
+    val rows = (items.size + 1) / 2
+    Column(Modifier.fillMaxSize()) {
+        for (r in 0 until rows) {
+            Row(Modifier.fillMaxWidth().weight(1f)) {
+                for (c in 0 until 2) {
+                    val index = r * 2 + c
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(3.dp)
+                    ) {
+                        if (index < items.size) {
+                            PinCell(items[index], selected = index == ui.pinIndex)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinCell(app: AppInfo, selected: Boolean) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (selected) ScreenInk else Color.Transparent, RoundedCornerShape(7.dp))
+            .border(
+                1.dp,
+                if (selected) ScreenInk else ScreenInk.copy(alpha = 0.22f),
+                RoundedCornerShape(7.dp)
+            )
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        AppIcon(app.packageName, app.label, 34.dp)
+        Spacer(Modifier.height(6.dp))
+        ScrollingText(
+            text = app.label,
+            size = lcdSp(13f),
+            color = if (selected) ScreenLight else ScreenInk,
+            weight = FontWeight.Bold
+        )
+    }
+}
+
+/**
+ * 应用图标：子线程取 `Drawable` 再画成位图，避免在 Compose 绘制路径里读 PackageManager
+ * （那是 Binder 调用，几十个应用逐个读会掉帧）。取不到就退回「首字」占位，不留空白。
+ */
+@Composable
+private fun AppIcon(packageName: String, label: String, size: Dp) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val icon by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+        null,
+        packageName
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val drawable = context.packageManager.getApplicationIcon(packageName)
+                val w = drawable.intrinsicWidth.coerceIn(1, 192)
+                val h = drawable.intrinsicHeight.coerceIn(1, 192)
+                val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                drawable.setBounds(0, 0, w, h)
+                drawable.draw(android.graphics.Canvas(bitmap))
+                bitmap.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val image = icon
+    if (image != null) {
+        androidx.compose.foundation.Image(
+            bitmap = image,
+            contentDescription = null,
+            modifier = Modifier.size(size)
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .background(ScreenDim.copy(alpha = 0.18f), RoundedCornerShape(6.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Mono(label.take(1), lcdSp(11f), ScreenDim, FontWeight.Bold)
         }
     }
 }

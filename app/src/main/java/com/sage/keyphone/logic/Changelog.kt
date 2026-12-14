@@ -26,6 +26,18 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.3.1",
+            date = "2026-12-14",
+            summary = "我的应用：常用页置顶",
+            highlights = listOf(
+                "「我的应用」打开先看到常用页：六个格子，常用的几个应用一点就到",
+                "首次安装自动置顶微信、支付宝、抖音、快手（装了哪个置哪个）",
+                "在全部页选中应用按「选项」即可置顶，再按一次取消",
+                "左右方向键在常用页与全部页之间切换",
+                "常用页用真实应用图标，一眼认得出"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.3.0",
             date = "2026-12-14",
             summary = "拍照有回声 · 长标题会滚 · 更多应用",

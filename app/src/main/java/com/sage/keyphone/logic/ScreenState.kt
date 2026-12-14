@@ -166,6 +166,10 @@ const val PROJECT_GITHUB_URL: String = "https://github.com/SAGE557-TECH/sage-key
 const val PROJECT_PAN_URL: String = "https://wwaxv.lanzouc.com/b01jtmoqpi"
 const val PROJECT_PAN_PASSWORD: String = "1cfu"
 
+/** 「我的应用」的两种视图：默认常用页（2×3 格子），左右键切到全部页（列表） */
+const val APP_VIEW_PINNED: Int = 0
+const val APP_VIEW_ALL: Int = 1
+
 /** 「更多应用」在主菜单里的下标，大图标视图要用它换自绘图标的渲染方式 */
 const val MENU_MORE_INDEX: Int = 9
 
@@ -683,6 +687,12 @@ data class UiState(
     val appListFromStandby: Boolean = false,
     /** 「更多应用」光标 */
     val moreAppIndex: Int = 0,
+    /** 「我的应用」当前视图：0 常用页（默认）、1 全部页 */
+    val appView: Int = APP_VIEW_PINNED,
+    /** 常用区置顶的包名，顺序即置顶顺序；加载时已过滤掉卸载的应用 */
+    val pinnedPackages: List<String> = emptyList(),
+    /** 常用页自己的光标：与全部页的 appIndex 分开记，切回来还停在原处 */
+    val pinIndex: Int = 0,
     /** 应用列表 T9 搜索条件 */
     val appQuery: String = "",
 
@@ -836,6 +846,25 @@ data class UiState(
     val selectedConversation: SmsConversation?
         get() = smsConversations.getOrNull(smsIndex)
 
+    /**
+     * 常用区要显示的应用：**严格按 pinnedPackages 的顺序**，不是按名字排。
+     * 找不到的（已卸载但还没被清理）直接跳过，不留空位。
+     */
+    val pinnedAppList: List<AppInfo>
+        get() = pinnedPackages.mapNotNull { pkg -> appList.firstOrNull { it.packageName == pkg } }
+
+    /** 当前光标所在的应用（常用页看置顶表，全部页看过滤结果） */
+    val currentApp: AppInfo?
+        get() = if (appView == APP_VIEW_PINNED) {
+            pinnedAppList.getOrNull(pinIndex)
+        } else {
+            visibleAppList.getOrNull(appIndex)
+        }
+
+    /** 当前光标这个应用是否已置顶，供左软键标签使用 */
+    val currentAppPinned: Boolean
+        get() = currentApp?.packageName?.let { pinnedPackages.contains(it) } ?: false
+
     /** 按 T9 搜索条件过滤后的应用列表 */
     val visibleAppList: List<AppInfo>
         get() = if (appQuery.isEmpty()) {
@@ -934,7 +963,13 @@ data class UiState(
             Screen.MENU -> if (menuGridView) "列表" else "大图标"
             // 列表类界面：中键就是「打开」，左键再写「选择」等于同一件事
             Screen.TOOLS, Screen.SETTINGS, Screen.GAMES, Screen.MEDIA,
-            Screen.APP_LIST, Screen.APP_MORE -> " "
+            Screen.APP_MORE -> " "
+            // 「我的应用」左软键 = 置顶 / 取消置顶（一个动作，不做二级菜单）
+            Screen.APP_LIST -> when {
+                currentApp == null -> " "
+                currentAppPinned -> "取消置顶"
+                else -> "置顶"
+            }
             Screen.DIAL -> "清空"
             // 短信：列表页左软键写新短信，详情页左软键回复这一条
             Screen.SMS_LIST -> "写短信"

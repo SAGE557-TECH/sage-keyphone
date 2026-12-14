@@ -26,6 +26,7 @@ import com.sage.keyphone.util.BatteryStatus
 import com.sage.keyphone.util.DeviceStatus
 import com.sage.keyphone.util.CrashLogger
 import com.sage.keyphone.util.PermissionManager
+import com.sage.keyphone.util.PinnedApps
 import androidx.core.content.FileProvider
 import com.sage.keyphone.util.SystemIntents
 import com.sage.keyphone.util.SystemToggles
@@ -616,6 +617,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 // 从待机右键直接进来的，返回就应该回待机，而不是多绕一层主菜单
                 openAppList(fromStandby = true)
             }
+            // 「我的应用」左右方向键：常用页 ⇄ 全部页
+            Screen.APP_LIST -> toggleAppView()
             // 文件管理：左右方向键都回上一级目录，比按右软键更符合「层层往外退」的直觉；
             // 到根了同样退回主菜单，否则这两个键在根目录就是失效的
             Screen.FILE_MANAGER -> if (!fileParent()) {
@@ -886,7 +889,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 详情页左软键「发短信」：带上这个联系人的号码进写短信页
             Screen.CONTACT_DETAIL -> composeSmsToContact()
             Screen.CONTACT_EDIT -> saveEditingContact()
-            Screen.APP_LIST -> Unit
+            // 「我的应用」左软键：把光标所在应用置顶 / 取消置顶
+            Screen.APP_LIST -> togglePin()
             Screen.CALCULATOR -> calculatorClear()
             Screen.CALENDAR -> Unit
             Screen.NOTE_LIST -> startNewNote()
@@ -4466,7 +4470,23 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------- 我的应用（PackageManager）
 
     private fun loadInstalledApps() {
-        _ui.update { it.copy(appListLoading = true, screen = Screen.APP_LIST, appIndex = 0, appQuery = "") }
+        _ui.update {
+            it.copy(
+                appListLoading = true,
+                screen = Screen.APP_LIST,
+                appIndex = 0,
+                pinIndex = 0,
+                appQuery = "",
+                pinnedPackages = PinnedApps.load(getApplication()),
+                // 常用页有内容才默认停在常用页；一个都没置顶时直接进全部页，
+                // 否则老人打开就是一片空白，会以为应用没了
+                appView = if (PinnedApps.load(getApplication()).isEmpty()) {
+                    APP_VIEW_ALL
+                } else {
+                    APP_VIEW_PINNED
+                }
+            )
+        }
         viewModelScope.launch {
             val apps = withContext(Dispatchers.IO) {
                 val pm = getApplication<Application>().packageManager
@@ -4485,7 +4505,19 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     .sortedBy { it.label }
             }
-            _ui.update { it.copy(appList = apps, appListLoading = false) }
+            // 置顶表里可能有已经卸掉的应用，用本次扫描结果过滤并回写，
+            // 避免常用区留一个点不开的空位
+            val installed = apps.mapTo(HashSet()) { it.packageName }
+            // 首次运行会预置 4 个常用应用（只播种已安装的），之后只做卸载清理
+            val cleaned = PinnedApps.seedDefaults(getApplication(), installed)
+            _ui.update {
+                it.copy(
+                    appList = apps,
+                    appListLoading = false,
+                    pinnedPackages = cleaned,
+                    pinIndex = it.pinIndex.coerceIn(0, (cleaned.size - 1).coerceAtLeast(0))
+                )
+            }
         }
     }
 
@@ -4497,16 +4529,73 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun appendAppQuery(digit: Char) {
+        // 在常用页按数字键时自动切到全部页：常用页只有 6 项，在那里搜索没有意义，
+        // 而且搜完停在常用页会看到「结果为空」，容易误以为没找到
         _ui.update { state ->
-            state.copy(appQuery = state.appQuery + digit, appIndex = 0)
+            state.copy(appQuery = state.appQuery + digit, appIndex = 0, appView = APP_VIEW_ALL)
         }
     }
 
     private fun moveApp(step: Int) {
         _ui.update {
-            val size = it.visibleAppList.size
-            if (size == 0) it else it.copy(appIndex = wrap(it.appIndex + step, size))
+            if (it.appView == APP_VIEW_PINNED) {
+                // 常用页：流式走格子（1→2→3…），到末尾绕回第一个，与列表页手感一致
+                val size = it.pinnedAppList.size
+                if (size == 0) it else it.copy(pinIndex = wrap(it.pinIndex + step, size))
+            } else {
+                val size = it.visibleAppList.size
+                if (size == 0) it else it.copy(appIndex = wrap(it.appIndex + step, size))
+            }
         }
+    }
+
+    /** 左右键：常用页 ⇄ 全部页。两页各自保留光标，切回来还停在原处 */
+    private fun toggleAppView() {
+        _ui.update {
+            it.copy(appView = if (it.appView == APP_VIEW_PINNED) APP_VIEW_ALL else APP_VIEW_PINNED)
+        }
+    }
+
+    /**
+     * 左软键：把光标所在的应用置顶 / 取消置顶。
+     * 只在全部页提供——常用页里按「置顶」没有意义，那里本来就已经是置顶项。
+     */
+    private fun togglePin() {
+        val state = _ui.value
+        if (state.appView == APP_VIEW_PINNED) {
+            // 常用页里取消置顶：直接从这个位置移除，光标夹回范围内
+            val app = state.pinnedAppList.getOrNull(state.pinIndex) ?: return
+            val next = state.pinnedPackages - app.packageName
+            PinnedApps.save(getApplication(), next)
+            _ui.update {
+                it.copy(
+                    pinnedPackages = next,
+                    pinIndex = it.pinIndex.coerceIn(0, (next.size - 1).coerceAtLeast(0)),
+                    appView = if (next.isEmpty()) APP_VIEW_ALL else it.appView
+                )
+            }
+            showHint("已取消置顶：${app.label}")
+            return
+        }
+        val app = state.currentApp ?: return
+        val pinned = state.pinnedPackages
+        if (pinned.contains(app.packageName)) {
+            val next = pinned - app.packageName
+            PinnedApps.save(getApplication(), next)
+            _ui.update { it.copy(pinnedPackages = next) }
+            showHint("已取消置顶：${app.label}")
+            return
+        }
+        if (pinned.size >= PinnedApps.MAX) {
+            showHint("常用位置已满（${PinnedApps.MAX} 个），先取消一个", HINT_LONG_MS)
+            return
+        }
+        val next = pinned + app.packageName
+        PinnedApps.save(getApplication(), next)
+        // 置顶后**留在全部页**：用户往往一口气挑好几个，跳走会打断节奏。
+        // 想立刻看常用页，按一次右方向键即可。
+        _ui.update { it.copy(pinnedPackages = next) }
+        showHint("已置顶：${app.label}（第 ${next.size} 个）", HINT_LONG_MS)
     }
 
     private fun clearAppQuery() {
@@ -4520,9 +4609,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun launchSelectedApp() {
         val state = _ui.value
-        val app = state.visibleAppList.getOrNull(state.appIndex)
+        // 常用页与全部页各有各的光标，统一通过 currentApp 取，避免在常用页按确认却启动了列表里的别的应用
+        val app = state.currentApp
         if (app == null) {
-            showHint("没有匹配的应用")
+            showHint(if (state.appView == APP_VIEW_PINNED) "还没有常用应用，按选项键置顶" else "没有匹配的应用")
             return
         }
         when (SystemIntents.openApp(getApplication(), app.packageName)) {
