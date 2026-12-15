@@ -4852,17 +4852,27 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 微信扫一扫（中键固定动作）。微信没装或内部 Activity 改名，都提示手动打开 */
+    /**
+     * 微信扫一扫（中键固定动作）。
+     * 用户确认内部入口肯定打不开 → 失败就退到微信主界面，让用户自己点；
+     * 连主界面都开不了，才是真没装微信。
+     */
     private fun openWeChatScan() {
-        if (!com.sage.keyphone.util.WeChat.openScan(getApplication())) {
-            showHint("打不开微信扫一扫，请手动打开微信", HINT_LONG_MS)
+        if (com.sage.keyphone.util.WeChat.openScan(getApplication())) return
+        if (com.sage.keyphone.util.WeChat.openHome(getApplication())) {
+            showHint("扫一扫没直达，已打开微信，请自己点扫一扫", HINT_LONG_MS)
+        } else {
+            showHint("打不开微信，请确认已安装微信", HINT_LONG_MS)
         }
     }
 
-    /** 微信付款码（右软键固定动作） */
+    /** 微信付款码（右软键固定动作），同样有主界面兜底 */
     private fun openWeChatPay() {
-        if (!com.sage.keyphone.util.WeChat.open(getApplication(), com.sage.keyphone.util.WeChat.ACT_PAY)) {
-            showHint("打不开微信付款码，请手动打开微信", HINT_LONG_MS)
+        if (com.sage.keyphone.util.WeChat.open(getApplication(), com.sage.keyphone.util.WeChat.ACT_PAY)) return
+        if (com.sage.keyphone.util.WeChat.openHome(getApplication())) {
+            showHint("付款码没直达，已打开微信，请自己点付款码", HINT_LONG_MS)
+        } else {
+            showHint("打不开微信，请确认已安装微信", HINT_LONG_MS)
         }
     }
 

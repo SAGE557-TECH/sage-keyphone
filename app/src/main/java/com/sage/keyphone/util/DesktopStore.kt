@@ -84,6 +84,7 @@ object WeChat {
     const val PACKAGE = "com.tencent.mm"
     const val ACT_SCAN = "com.tencent.mm.plugin.scanner.ui.BaseScanUI"
     const val ACT_PAY = "com.tencent.mm.plugin.offline.ui.WalletOfflineEntranceUI"
+    const val ACT_HOME = "com.tencent.mm.ui.LauncherUI"
 
     fun open(context: Context, activity: String): Boolean = runCatching {
         context.startActivity(
@@ -111,4 +112,11 @@ object WeChat {
         if (byScheme) return true
         return open(context, ACT_SCAN)
     }
+
+    /**
+     * 兜底：扫一扫/付款码都打不开时打开微信主界面。
+     * 用户确认「这两个内部入口肯定打不开」——与其干弹一句请手动打开，不如把人送进微
+     * 信首页，他自己点一下就行；连首页都开不了才是真的没装微信。
+     */
+    fun openHome(context: Context): Boolean = open(context, ACT_HOME)
 }
