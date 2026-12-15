@@ -609,6 +609,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 val size = it.desktopPickCandidates.size
                 if (size == 0) it else it.copy(desktopPickIndex = wrap(it.desktopPickIndex + step, size))
             }
+            Screen.APP_SHORTCUTS -> _ui.update {
+                val size = it.appShortcuts.size
+                if (size == 0) it else it.copy(appShortcutIndex = wrap(it.appShortcutIndex + step, size))
+            }
             // 常用联系人：九个位置等分一屏，直接环绕走
             Screen.SETTINGS_QUICK -> _ui.update {
                 it.copy(quickSettingIndex = wrap(it.quickSettingIndex + step, com.sage.keyphone.util.QuickContacts.SLOTS))
@@ -757,6 +761,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 之前 OK 固定是扫一扫，用户按 OK 想加格子却弹「打不开微信」，看着像两个功能一起坏了
             Screen.DESKTOP -> openOrAddDesktopSlot(_ui.value.desktopIndex)
             Screen.DESKTOP_PICK -> assignDesktopSlot()
+            Screen.APP_SHORTCUTS -> launchAppShortcut()
             Screen.MENU -> enterMenuItem(_ui.value.menuIndex)
             Screen.SMS_LIST -> openSmsDetail()
             // 详情页只有「回复」，中键没有动作，留空不装作能做别的事
@@ -874,6 +879,20 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 refreshGalleryFolders()
             }
             "TOOLS" -> _ui.update { it.copy(screen = Screen.TOOLS, toolIndex = 0) }
+            "SIMULATE_SHORTCUT" -> {
+                // debug：发一条与微信同款的 INSTALL_SHORTCUT 广播，验证动态 receiver 能收到
+                val app = getApplication<Application>()
+                val target = Intent().setComponent(
+                    android.content.ComponentName(
+                        com.sage.keyphone.BuildConfig.APPLICATION_ID,
+                        "${com.sage.keyphone.BuildConfig.APPLICATION_ID}.MainActivity"
+                    )
+                )
+                val bc = Intent(com.sage.keyphone.util.ShortcutKit.ACTION_INSTALL_SHORTCUT)
+                    .putExtra(Intent.EXTRA_SHORTCUT_NAME, "广播快捷方式")
+                    .putExtra(Intent.EXTRA_SHORTCUT_INTENT, target)
+                app.sendBroadcast(bc)
+            }
             "TEST_SHORTCUT" -> {
                 // debug：模拟「应用添加到桌面」——塞一个打开 DeepSeek 的快捷方式
                 val target = Intent().setComponent(
@@ -938,8 +957,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // v1.3.4：待机左软键从「后台」改成「桌面」——「后台」没多大用处，
             // 换成 3×3 快捷方式桌面（默认九格全空，用户自己填）
             Screen.STANDBY -> openDesktop()
-            // 桌面/挑内容页：左软键退回上一级
-            Screen.DESKTOP, Screen.DESKTOP_PICK -> back()
+            // 桌面/挑内容页/快捷方式列表：左软键退回上一级
+            Screen.DESKTOP, Screen.DESKTOP_PICK, Screen.APP_SHORTCUTS -> back()
             // 控制中心左软键进设置：在面板上看到「WiFi 关着」「亮度 3 档」，
             // 想深改的时候一个键就到位；返回回到控制中心，不掉回主菜单
             Screen.CONTROL_CENTER -> openSettings(returnTo = Screen.CONTROL_CENTER)
@@ -1078,9 +1097,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             // 控制中心是从待机拉起来的浮层，返回就是回待机，不进主菜单
             Screen.CONTROL_CENTER -> _ui.update { it.copy(screen = Screen.STANDBY) }
-            // 桌面回待机；挑内容页回桌面
+            // 桌面回待机；挑内容页 / 应用快捷方式列表回桌面
             Screen.DESKTOP -> _ui.update { it.copy(screen = Screen.STANDBY) }
             Screen.DESKTOP_PICK -> _ui.update { it.copy(screen = Screen.DESKTOP) }
+            Screen.APP_SHORTCUTS -> _ui.update { it.copy(screen = Screen.DESKTOP) }
             Screen.MENU -> _ui.update { it.copy(screen = Screen.STANDBY) }
             Screen.DIAL -> _ui.update { it.copy(screen = Screen.STANDBY, dialNumber = "") }
             // 短信：列表回主菜单，详情回列表并把光标停回刚才那条
@@ -4265,11 +4285,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     /** 从系统设置页返回时权限可能已变更，回到前台再核对一次 */
     fun onHostResume() {
         // 每次回到前台都重读一次常用联系人：号码可能在系统通讯录里被改过
-        com.sage.keyphone.util.ShortcutKit.syncPinned(getApplication())
+        syncAndReloadDesktop()
         _ui.update {
             it.copy(
-                quickContacts = com.sage.keyphone.util.QuickContacts.load(getApplication()),
-                desktopSlots = com.sage.keyphone.util.DesktopStore.load(getApplication())
+                quickContacts = com.sage.keyphone.util.QuickContacts.load(getApplication())
             )
         }
         val contactsGranted = ContextCompat.checkSelfPermission(
@@ -4800,6 +4819,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 待机左软键：打开桌面 */
     private fun openDesktop() {
+        // 不是默认桌面时读不到 pinned / 长按快捷方式，提前讲清楚，别让用户以为功能坏了
+        if (!com.sage.keyphone.util.ShortcutKit.canReceiveShortcuts(getApplication())) {
+            showHint("把 SAGE 设为默认桌面才能接收「添加到桌面」", HINT_LONG_MS)
+        }
         _ui.update {
             it.copy(
                 screen = Screen.DESKTOP,
@@ -4870,6 +4893,50 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             SystemIntents.AppOpenResult.FAILED -> showHint("无法打开该应用")
         }
     }
+    /**
+     * 长按桌面上的应用图标：弹出该应用自己声明的快捷方式（dynamic + manifest）。
+     * 微信下就是「扫一扫 / 收付款 / 我的二维码」——OPPO 等其他桌面长按图标显示收款码
+     * 走的就是这套 LauncherApps.getShortcuts。没有快捷方式的应用直接提示。
+     */
+    fun openAppShortcuts(packageName: String) {
+        val items = com.sage.keyphone.util.ShortcutKit.appShortcuts(getApplication(), packageName)
+        if (items.isEmpty()) {
+            showHint("这个应用没有长按快捷方式", HINT_LONG_MS)
+            return
+        }
+        val label = _ui.value.desktopSlots.firstOrNull { it?.packageName == packageName }?.label
+            ?: packageName
+        _ui.update {
+            it.copy(
+                screen = Screen.APP_SHORTCUTS,
+                appShortcuts = items,
+                shortcutAppLabel = label,
+                appShortcutIndex = 0
+            )
+        }
+    }
+
+    private fun launchAppShortcut() {
+        val state = _ui.value
+        val item = state.appShortcuts.getOrNull(state.appShortcutIndex) ?: return
+        if (!com.sage.keyphone.util.ShortcutKit.launchUri(getApplication(), item.intentUri)) {
+            showHint("快捷方式打不开，可能原应用已改动", HINT_LONG_MS)
+        }
+    }
+
+    /** 拉一次 pinned 快捷方式并刷新桌面（onResume / LauncherApps 回调共用） */
+    fun syncAndReloadDesktop() {
+        com.sage.keyphone.util.ShortcutKit.syncPinned(getApplication())
+        onDesktopStoreChanged()
+    }
+
+    /** 收到快捷方式数据变化后刷新桌面格子 */
+    fun onDesktopStoreChanged() {
+        _ui.update {
+            it.copy(desktopSlots = com.sage.keyphone.util.DesktopStore.load(getApplication()))
+        }
+    }
+
     /** 删除光标所在的桌面格（右软键或长按 OK 触发）；布局锁定时不动 */
     private fun deleteDesktopSlot() {
         val state = _ui.value

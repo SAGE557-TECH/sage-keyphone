@@ -144,7 +144,8 @@ fun PhoneScreen(
                     onCameraRecording = viewModel::onCameraRecordingChanged,
                     onGalleryBack = viewModel::onGalleryViewBack,
                     onGalleryOpenExternal = viewModel::onGalleryOpenExternal,
-                    text = textActions
+                    text = textActions,
+                    onDesktopLongPress = viewModel::openAppShortcuts
                 )
                 KeypadPanel(
                     ui = ui,

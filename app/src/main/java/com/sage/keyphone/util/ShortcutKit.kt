@@ -31,17 +31,7 @@ import java.util.UUID
  */
 class ShortcutInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ShortcutKit.ACTION_INSTALL_SHORTCUT) return
-        val name = intent.getStringExtra(Intent.EXTRA_SHORTCUT_NAME) ?: return
-        @Suppress("DEPRECATION")
-        val target: Intent? = intent.getParcelableExtra(Intent.EXTRA_SHORTCUT_INTENT)
-        @Suppress("DEPRECATION")
-        val bitmap: Bitmap? = intent.getParcelableExtra(Intent.EXTRA_SHORTCUT_ICON)
-        @Suppress("DEPRECATION")
-        val iconRes: Intent.ShortcutIconResource? =
-            intent.getParcelableExtra(Intent.EXTRA_SHORTCUT_ICON_RESOURCE)
-        if (target == null) return
-        ShortcutKit.add(context, name, target, bitmap, iconRes)
+        ShortcutKit.handleInstall(context, intent)
     }
 }
 
@@ -53,6 +43,74 @@ object ShortcutKit {
     const val ICON_DIR = "shortcut_icons"
 
     fun keyOf(packageName: String, shortcutId: String): String = "$packageName/$shortcutId"
+
+    /** 本应用当前是不是「能读别人快捷方式」的默认桌面（决定 pinned 同步与长按快捷方式能不能用） */
+    fun canReceiveShortcuts(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return false
+        return runCatching { launcherApps.hasShortcutHostPermission() }.getOrDefault(false)
+    }
+
+    /** 解析一条 INSTALL_SHORTCUT 广播并放进桌面空格（静态/动态 receiver 共用） */
+    fun handleInstall(context: Context, intent: Intent): Boolean {
+        if (intent.action != ACTION_INSTALL_SHORTCUT) return false
+        val name = intent.getStringExtra(Intent.EXTRA_SHORTCUT_NAME) ?: return false
+        @Suppress("DEPRECATION")
+        val target: Intent? = intent.getParcelableExtra(Intent.EXTRA_SHORTCUT_INTENT)
+        @Suppress("DEPRECATION")
+        val bitmap: Bitmap? = intent.getParcelableExtra(Intent.EXTRA_SHORTCUT_ICON)
+        @Suppress("DEPRECATION")
+        val iconRes: Intent.ShortcutIconResource? =
+            intent.getParcelableExtra(Intent.EXTRA_SHORTCUT_ICON_RESOURCE)
+        if (target == null) return false
+        return add(context, name, target, bitmap, iconRes)
+    }
+
+    /** 应用的一个「长按图标快捷方式」（微信：扫一扫 / 收付款 / 我的二维码） */
+    data class AppShortcut(
+        val id: String,
+        val packageName: String,
+        val label: String,
+        val intentUri: String
+    )
+
+    /**
+     * 读某个应用自己声明的快捷方式（dynamic + manifest）。
+     * 这是 OPPO 等其他桌面「长按图标弹出收款码」用的就是这套：微信把扫一扫/收付款/二维码
+     * 注册为 dynamic shortcut，桌面通过 LauncherApps.getShortcuts 列出来。
+     * 需要本应用是默认桌面（hasShortcutHostPermission）；否则返回空表。
+     */
+    fun appShortcuts(context: Context, packageName: String): List<AppShortcut> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return emptyList()
+        val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return emptyList()
+        val list = runCatching {
+            launcherApps.getShortcuts(
+                LauncherApps.ShortcutQuery()
+                    .setPackage(packageName)
+                    .setQueryFlags(
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST
+                    ),
+                Process.myUserHandle()
+            )
+        }.getOrNull() ?: return emptyList()
+        return list.map { s ->
+            val label = runCatching { s.shortLabel }.getOrNull()?.toString()?.takeIf { it.isNotEmpty() }
+                ?: s.id
+            val uri = runCatching { s.intent?.toUri(Intent.URI_INTENT_SCHEME) }.getOrNull().orEmpty()
+            AppShortcut(s.id, packageName, label, uri)
+        }
+    }
+
+    /** 用保存下来的 Intent URI 启动；失败 false */
+    fun launchUri(context: Context, intentUri: String): Boolean {
+        if (intentUri.isEmpty()) return false
+        return runCatching {
+            val intent = Intent.parseUri(intentUri, Intent.URI_INTENT_SCHEME)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }.isSuccess
+    }
 
     /** 被用户在桌面删掉的 pinned 快捷方式：记住不再自动补回来 */
     fun ignore(context: Context, key: String) {
@@ -120,7 +178,7 @@ object ShortcutKit {
         if (!runCatching { launcherApps.hasShortcutHostPermission() }.getOrDefault(false)) return
         val pinned = runCatching {
             launcherApps.getShortcuts(
-                LauncherApps.ShortcutQuery().setQueryFlags(ShortcutManager.FLAG_MATCH_PINNED),
+                LauncherApps.ShortcutQuery().setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED),
                 Process.myUserHandle()
             )
         }.getOrNull() ?: return

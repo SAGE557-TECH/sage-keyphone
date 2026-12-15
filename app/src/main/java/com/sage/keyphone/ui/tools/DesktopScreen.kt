@@ -2,6 +2,7 @@ package com.sage.keyphone.ui.tools
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -45,7 +47,7 @@ import com.sage.keyphone.util.DesktopSlot
  * 微信扫一扫、付款码那套跨应用入口已移除（打不开且把「添加」搅乱）。
  */
 @Composable
-fun DesktopScreen(ui: UiState) {
+fun DesktopScreen(ui: UiState, onDesktopLongPress: (String) -> Unit = {}) {
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -71,9 +73,13 @@ fun DesktopScreen(ui: UiState) {
                                 .fillMaxHeight()
                                 .padding(3.dp)
                         ) {
+                            val cellSlot = ui.desktopSlots.getOrNull(index)
                             DesktopCell(
-                                slot = ui.desktopSlots.getOrNull(index),
-                                selected = index == ui.desktopIndex
+                                slot = cellSlot,
+                                selected = index == ui.desktopIndex,
+                                onLongPress = if (cellSlot?.kind == DesktopSlot.KIND_APP) {
+                                    { onDesktopLongPress(cellSlot.packageName) }
+                                } else null
                             )
                         }
                     }
@@ -84,7 +90,7 @@ fun DesktopScreen(ui: UiState) {
 }
 
 @Composable
-private fun DesktopCell(slot: DesktopSlot?, selected: Boolean) {
+private fun DesktopCell(slot: DesktopSlot?, selected: Boolean, onLongPress: (() -> Unit)? = null) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -94,6 +100,10 @@ private fun DesktopCell(slot: DesktopSlot?, selected: Boolean) {
                 if (selected) ScreenInk else ScreenInk.copy(alpha = 0.22f),
                 RoundedCornerShape(7.dp)
             )
+            // 触摸长按应用图标 → 该应用自己的快捷方式菜单（微信：扫一扫/收付款/二维码）
+            .pointerInput(slot?.packageName, slot?.kind) {
+                detectTapGestures(onLongPress = { onLongPress?.invoke() })
+            }
             .padding(horizontal = 3.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -189,6 +199,39 @@ fun DesktopPickScreen(ui: UiState) {
                 title = item.label,
                 subtitle = item.packageName,
                 selected = index == ui.desktopPickIndex
+            )
+        }
+    }
+}
+
+/** 长按应用图标后的快捷方式列表（微信：扫一扫 / 收付款 / 我的二维码） */
+@Composable
+fun AppShortcutScreen(ui: UiState) {
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Mono(
+                "${ui.shortcutAppLabel} · 快捷方式",
+                lcdSp(10.5f),
+                ScreenInk,
+                FontWeight.Bold
+            )
+            Spacer(Modifier.weight(1f))
+            Mono("${ui.appShortcuts.size} 项", lcdSp(8f), ScreenDim)
+        }
+        Spacer(Modifier.height(3.dp))
+        LcdList(
+            itemCount = ui.appShortcuts.size,
+            selectedIndex = ui.appShortcutIndex,
+            modifier = Modifier.weight(1f)
+        ) { index ->
+            val item = ui.appShortcuts[index]
+            ListRow(
+                title = item.label,
+                subtitle = null,
+                selected = index == ui.appShortcutIndex
             )
         }
     }

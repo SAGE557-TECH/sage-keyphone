@@ -202,6 +202,35 @@ class MainActivity : ComponentActivity() {
         return base.createConfigurationContext(config)
     }
 
+    /**
+     * v1.3.4：动态注册的 INSTALL_SHORTCUT 接收器。
+     * Manifest 里的静态 receiver 在 Android 8+ 收不到隐式广播——OPPO 上其他第三方桌面能收到
+     * 「微信 → 添加到桌面」，靠的就是运行时注册（动态 receiver 不受该限制）。
+     */
+    /** v1.3.4：作为默认桌面监听 pinned 快捷方式变化（微信「添加到桌面」走 requestPinShortcut） */
+    private val shortcutCallback = object : android.content.pm.LauncherApps.Callback() {
+        override fun onPackageRemoved(packageName: String, user: android.os.UserHandle) {}
+        override fun onPackageAdded(packageName: String, user: android.os.UserHandle) {}
+        override fun onPackageChanged(packageName: String, user: android.os.UserHandle) {}
+        override fun onPackagesAvailable(names: Array<String>, user: android.os.UserHandle, replacing: Boolean) {}
+        override fun onPackagesUnavailable(names: Array<String>, user: android.os.UserHandle, replacing: Boolean) {}
+        override fun onShortcutsChanged(
+            packageName: String,
+            shortcuts: MutableList<android.content.pm.ShortcutInfo>,
+            user: android.os.UserHandle
+        ) {
+            viewModel.syncAndReloadDesktop()
+        }
+    }
+
+    private val dynamicShortcutReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+            if (intent.action != com.sage.keyphone.util.ShortcutKit.ACTION_INSTALL_SHORTCUT) return
+            com.sage.keyphone.util.ShortcutKit.handleInstall(context, intent)
+            viewModel.onDesktopStoreChanged()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 尽早装：越早装到，越能抓到启动阶段的崩溃
@@ -210,6 +239,15 @@ class MainActivity : ComponentActivity() {
         if (com.sage.keyphone.BuildConfig.DEBUG) {
             com.sage.keyphone.util.DebugBridge.navigate = { viewModel.debugNavigate(it) }
             com.sage.keyphone.util.DebugBridge.resetOnboarding = { viewModel.debugResetOnboarding() }
+        }
+        // v1.3.4：动态注册 INSTALL_SHORTCUT 接收（补 Manifest 静态注册在 8+ 收不到隐式广播的缺口）
+        val installFilter = android.content.IntentFilter(
+            com.sage.keyphone.util.ShortcutKit.ACTION_INSTALL_SHORTCUT
+        )
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(dynamicShortcutReceiver, installFilter, android.content.Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(dynamicShortcutReceiver, installFilter)
         }
         applyImmersiveMode()
         // 每次启动都读一次：全新安装为 false，恢复出厂设置之后也会回到 false
@@ -296,6 +334,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        runCatching {
+            getSystemService(android.content.pm.LauncherApps::class.java)?.registerCallback(
+                shortcutCallback,
+                android.os.Handler(android.os.Looper.getMainLooper())
+            )
+        }
         // 用户可能刚从系统设置页返回，此时权限状态已变化，需要重新核对
         viewModel.onHostResume()
         // 从最近任务、其它应用回到本应用时，系统栏可能被别的页面改过深浅色，再对齐一次
@@ -303,6 +347,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(dynamicShortcutReceiver) }
         // 语音引擎是系统服务，Activity 没了还留着会一直占着音频焦点
         TTSManager.shutdown()
         super.onDestroy()

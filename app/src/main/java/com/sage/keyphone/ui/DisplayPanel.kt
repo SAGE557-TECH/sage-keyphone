@@ -95,6 +95,7 @@ import com.sage.keyphone.ui.media.VideoPlayerScreen
 import com.sage.keyphone.ui.tools.CalculatorScreen
 import com.sage.keyphone.ui.tools.CalendarScreen
 import com.sage.keyphone.ui.tools.DesktopPickScreen
+import com.sage.keyphone.ui.tools.AppShortcutScreen
 import com.sage.keyphone.ui.tools.DesktopScreen
 import com.sage.keyphone.ui.tools.NoteEditScreen
 import com.sage.keyphone.ui.about.AboutScreen
@@ -153,7 +154,9 @@ fun DisplayPanel(
     /** 看图页点图片 / 按确认键：交给系统图库看大图 */
     onGalleryOpenExternal: () -> Unit = {},
     /** 屏内输入框的写回通道（系统键盘 / 硬件键盘走这里） */
-    text: TextActions = TextActions()
+    text: TextActions = TextActions(),
+    /** 桌面长按应用图标：交给 ViewModel 拉该应用的快捷方式（v1.3.4） */
+    onDesktopLongPress: (String) -> Unit = {}
 ) {
     val clock = rememberClock()
     Box(
@@ -182,7 +185,7 @@ fun DisplayPanel(
                 ScreenContent(
                     ui, clock, onVideoEnded, onVideoProgress, onVideoSeekApplied,
                     onCameraPermission, onCameraMediaSaved, onCameraError, onCameraRecording,
-                    onGalleryBack, onGalleryOpenExternal, text
+                    onGalleryBack, onGalleryOpenExternal, text, onDesktopLongPress
                 )
             }
             HintLine(ui.hint)
@@ -207,7 +210,8 @@ private fun ScreenContent(
     onCameraRecording: (Boolean) -> Unit,
     onGalleryBack: () -> Unit,
     onGalleryOpenExternal: () -> Unit,
-    text: TextActions
+    text: TextActions,
+    onDesktopLongPress: (String) -> Unit
 ) {
     when (ui.screen) {
         Screen.STANDBY -> StandbyContent(clock, ui)
@@ -224,8 +228,9 @@ private fun ScreenContent(
         Screen.CALL_LOG -> CallLogContent(ui)
         Screen.SETTINGS -> SettingsMenuScreen(ui)
         Screen.SETTINGS_QUICK -> QuickContactsScreen(ui)
-        Screen.DESKTOP -> DesktopScreen(ui)
+        Screen.DESKTOP -> DesktopScreen(ui, onDesktopLongPress)
         Screen.DESKTOP_PICK -> DesktopPickScreen(ui)
+        Screen.APP_SHORTCUTS -> AppShortcutScreen(ui)
         Screen.SETTINGS_QUICK_PICK -> QuickContactPickScreen(ui)
         Screen.TOOLS -> ToolsMenuScreen(ui)
         Screen.CALCULATOR -> CalculatorScreen(ui)

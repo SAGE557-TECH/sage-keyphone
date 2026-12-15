@@ -37,6 +37,8 @@ enum class Screen {
     DESKTOP,
     /** v1.3.4：给桌面某一格挑应用 */
     DESKTOP_PICK,
+    /** v1.3.4：长按桌面应用图标弹出的「应用快捷方式」列表（微信：扫一扫/收付款/二维码） */
+    APP_SHORTCUTS,
     CALL_LOG,
     SETTINGS,
     SETTINGS_SOUND,
@@ -475,6 +477,10 @@ data class UiState(
     val desktopPickSlot: Int = 0,
     /** 挑内容列表的光标 */
     val desktopPickIndex: Int = 0,
+    /** 长按应用图标后的快捷方式菜单（v1.3.4） */
+    val shortcutAppLabel: String = "",
+    val appShortcuts: List<com.sage.keyphone.util.ShortcutKit.AppShortcut> = emptyList(),
+    val appShortcutIndex: Int = 0,
     /** 布局锁定（v1.3.4）：锁上后我的应用不能置顶/取消、桌面不能删/加 */
     val appListLocked: Boolean = false,
     val desktopLocked: Boolean = false,
@@ -1056,8 +1062,8 @@ data class UiState(
             Screen.CAMERA -> if (cameraVideoMode) "拍照模式" else "录像模式"
             // 看图页：左软键留空——中键已经是「系统看图」，两个软键同名会像有两个入口
             Screen.GALLERY_VIEW -> " "
-            // 桌面：左软键返回
-            Screen.DESKTOP, Screen.DESKTOP_PICK -> "返回"
+            // 桌面 / 挑应用 / 应用快捷方式：左软键返回
+            Screen.DESKTOP, Screen.DESKTOP_PICK, Screen.APP_SHORTCUTS -> "返回"
             else -> " "
         }
 
@@ -1132,6 +1138,7 @@ data class UiState(
             Screen.DESKTOP -> if (desktopSlots.getOrNull(desktopIndex) == null) "添加" else "打开"
             // 付款码页中键 = 换一张图
             Screen.DESKTOP_PICK -> "放这里"
+            Screen.APP_SHORTCUTS -> "打开"
             Screen.UNIT_CONVERTER, Screen.SMS_DETAIL -> " "
             // 显示设置只有最后一行（选择壁纸）的 OK 有动作，标签跟着这一行走
             Screen.SETTINGS_DISPLAY -> if (displayIndex == 3) "选图" else " "
