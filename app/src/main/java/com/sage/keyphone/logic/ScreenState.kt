@@ -1134,8 +1134,8 @@ data class UiState(
             Screen.CONTROL_CENTER -> "切换"
             // 看图页中键 = 交给系统图库看大图；单位换算、短信详情没有确认动作
             Screen.GALLERY_VIEW -> "系统看图"
-            // 桌面中键固定扫一扫（数字键负责打开各格）；挑内容页中键放进来
-            Screen.DESKTOP -> "扫一扫"
+            // 桌面上 OK 跟着光标格：空位写「添加」，有内容写「打开」
+            Screen.DESKTOP -> if (desktopSlots.getOrNull(desktopIndex) == null) "添加" else "打开"
             // 付款码页中键 = 换一张图
             Screen.PAYCODE -> "重选"
             Screen.DESKTOP_PICK -> "放这里"

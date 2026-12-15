@@ -49,7 +49,7 @@ fun DesktopScreen(ui: UiState) {
             Mono("桌面", lcdSp(10.5f), ScreenInk, FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             Mono(
-                if (ui.desktopLocked) "布局已锁" else "1-9 打开 · 长按删除",
+                if (ui.desktopLocked) "布局已锁" else "长按 OK 扫一扫 · 右键付款码",
                 lcdSp(8f),
                 ScreenDim
             )

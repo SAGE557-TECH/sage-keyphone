@@ -753,8 +753,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         when (_ui.value.screen) {
             Screen.STANDBY -> openMenu()
             Screen.CONTROL_CENTER -> activateControlRow()
-            // 桌面中键固定扫一扫；挑内容页把选中的放进格子
-            Screen.DESKTOP -> openWeChatScan()
+            // 桌面 OK：按照光标所在格——空位进「挑内容」（添加），有内容就打开。
+            // 之前 OK 固定是扫一扫，用户按 OK 想加格子却弹「打不开微信」，看着像两个功能一起坏了
+            Screen.DESKTOP -> openOrAddDesktopSlot(_ui.value.desktopIndex)
             Screen.DESKTOP_PICK -> assignDesktopSlot()
             Screen.PAYCODE -> repickPayCode()
             Screen.MENU -> enterMenuItem(_ui.value.menuIndex)
@@ -845,6 +846,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     /** 长按确认键：记事本列表删除；写短信切换收件人/正文焦点 */
     fun onConfirmLong() {
         when (_ui.value.screen) {
+            // 桌面：长按 OK = 微信扫一扫（从短按 OK 挪过来）
+            Screen.DESKTOP -> openWeChatScan()
             Screen.NOTE_LIST -> deleteCurrentNote()
             Screen.MESSAGE_COMPOSER -> toggleSmsRecipientFocus()
             else -> Unit
