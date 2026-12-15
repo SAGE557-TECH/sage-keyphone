@@ -15,7 +15,7 @@
 | 渠道 | 地址 | 说明 |
 | --- | --- | --- |
 | **国内网盘（推荐）** | <https://wwaxv.lanzouc.com/b01jtmoqpi>　提取码 `1cfu` | 免登录、国内直连，不必访问 GitHub |
-| GitHub Releases | [v1.3.0](https://github.com/SAGE557-TECH/sage-keyphone/releases/tag/v1.3.0) | 能直连 GitHub 时使用 |
+| GitHub Releases | [v1.3.3](https://github.com/SAGE557-TECH/sage-keyphone/releases/tag/v1.3.3) | 能直连 GitHub 时使用 |
 
 - 网盘里有两个包：装 **`SAGE-keyphone-v1.3.0-release.apk`**（约 5 MB）即可，
   `-debug.apk` 只是留给调试用，两者签名不同、不能互相覆盖安装。
