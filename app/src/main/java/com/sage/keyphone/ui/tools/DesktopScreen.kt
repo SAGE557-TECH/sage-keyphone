@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -30,14 +29,16 @@ import com.sage.keyphone.ui.theme.ScreenInk
 import com.sage.keyphone.ui.theme.ScreenLight
 import com.sage.keyphone.ui.theme.lcdSp
 import com.sage.keyphone.util.DesktopSlot
-import com.sage.keyphone.util.DesktopStore
 
 /**
- * 桌面（v1.3.4，待机左软键进入）：3×3 九格快捷方式，默认全空。
+ * 桌面（v1.3.4，待机左软键进入）：3×3 九格**应用**快捷方式，默认全空。
  *
- * - 数字键 1~9 = 九格的直达键：有内容直接打开，空位进去挑内容
- * - 软键固定：左返回、中扫一扫、右付款码（微信两个内部 Activity）
- * - 长按数字键删除对应格子；布局锁定时不能删/加
+ * - 空位按 OK / 数字键 → 进入「挑应用」，选中就放进这一格
+ * - 有内容的格按 OK → 打开该应用
+ * - 右软键 / 长按 OK / 长按数字键 → 删除格子
+ * - 布局锁定时不能删/加
+ *
+ * 微信扫一扫、付款码那套跨应用入口已移除（打不开且把「添加」搅乱）。
  */
 @Composable
 fun DesktopScreen(ui: UiState) {
@@ -49,7 +50,7 @@ fun DesktopScreen(ui: UiState) {
             Mono("桌面", lcdSp(10.5f), ScreenInk, FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             Mono(
-                if (ui.desktopLocked) "布局已锁" else "长按 OK 扫一扫 · 右键付款码",
+                if (ui.desktopLocked) "布局已锁" else "OK 打开/添加 · 长按删除",
                 lcdSp(8f),
                 ScreenDim
             )
@@ -93,32 +94,15 @@ private fun DesktopCell(slot: DesktopSlot?, selected: Boolean) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        when {
-            slot == null -> Mono(
+        if (slot == null) {
+            Mono(
                 "+",
                 lcdSp(16f),
                 if (selected) ScreenLight.copy(alpha = 0.8f) else ScreenDim.copy(alpha = 0.6f),
                 FontWeight.Bold
             )
-            slot.kind == DesktopSlot.KIND_APP -> AppIcon(slot.value, slot.label, 34.dp)
-            else -> Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .background(
-                        if (slot.kind == DesktopSlot.KIND_WX_SCAN) Color(0xFF2E8B57) else Color(0xFF3F7A4B),
-                        RoundedCornerShape(7.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Mono(
-                    if (slot.kind == DesktopSlot.KIND_WX_SCAN) "扫" else "付",
-                    lcdSp(11f),
-                    Color.White,
-                    FontWeight.Bold
-                )
-            }
-        }
-        if (slot != null) {
+        } else {
+            AppIcon(slot.packageName, slot.label, 34.dp)
             Spacer(Modifier.height(4.dp))
             Mono(
                 slot.label,
@@ -130,7 +114,7 @@ private fun DesktopCell(slot: DesktopSlot?, selected: Boolean) {
     }
 }
 
-/** 给桌面某一格挑内容：微信扫一扫 / 付款码 在最前，后面是已安装应用 */
+/** 给桌面某一格挑应用：列已安装应用，选中即放入 */
 @Composable
 fun DesktopPickScreen(ui: UiState) {
     val candidates = ui.desktopPickCandidates
@@ -140,7 +124,7 @@ fun DesktopPickScreen(ui: UiState) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Mono(
-                "给第 ${ui.desktopPickSlot + 1} 格挑内容",
+                "给第 ${ui.desktopPickSlot + 1} 格挑应用",
                 lcdSp(10.5f),
                 ScreenInk,
                 FontWeight.Bold
@@ -157,11 +141,7 @@ fun DesktopPickScreen(ui: UiState) {
             val item = candidates[index]
             ListRow(
                 title = item.label,
-                subtitle = when (item.kind) {
-                    DesktopSlot.KIND_WX_SCAN -> "微信扫一扫"
-                    DesktopSlot.KIND_WX_PAY -> "自己的付款码图（从相册选）"
-                    else -> item.value
-                },
+                subtitle = item.packageName,
                 selected = index == ui.desktopPickIndex
             )
         }

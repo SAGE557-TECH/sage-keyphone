@@ -35,10 +35,8 @@ enum class Screen {
     SETTINGS_QUICK_PICK,
     /** v1.3.4：桌面（待机左软键）——3×3 九格快捷方式，默认全空 */
     DESKTOP,
-    /** v1.3.4：给桌面某一格挑内容（微信扫一扫/付款码 或 已安装应用） */
+    /** v1.3.4：给桌面某一格挑应用 */
     DESKTOP_PICK,
-    /** v1.3.4：付款码——用户自己上传的付款码图片，全屏显示给别人扫 */
-    PAYCODE,
     CALL_LOG,
     SETTINGS,
     SETTINGS_SOUND,
@@ -477,10 +475,6 @@ data class UiState(
     val desktopPickSlot: Int = 0,
     /** 挑内容列表的光标 */
     val desktopPickIndex: Int = 0,
-    /** 用户上传的付款码图片（file:// 路径，空 = 还没传） */
-    val payCodeUri: String = "",
-    /** 选图信号（跟壁纸同一套 tick 机制） */
-    val payCodePickerTick: Int = 0,
     /** 布局锁定（v1.3.4）：锁上后我的应用不能置顶/取消、桌面不能删/加 */
     val appListLocked: Boolean = false,
     val desktopLocked: Boolean = false,
@@ -885,14 +879,10 @@ data class UiState(
     val pinnedAppList: List<AppInfo>
         get() = pinnedPackages.mapNotNull { pkg -> appList.firstOrNull { it.packageName == pkg } }
 
-    /** 桌面挑内容页的候选：微信两个功能在最前，后面是已安装应用 */
+    /** 桌面挑内容页的候选：只列已安装应用（扫一扫/付款码已按用户要求移除） */
     val desktopPickCandidates: List<com.sage.keyphone.util.DesktopSlot>
-        get() = buildList {
-            add(com.sage.keyphone.util.DesktopSlot(com.sage.keyphone.util.DesktopSlot.KIND_WX_SCAN, "", "扫一扫"))
-            add(com.sage.keyphone.util.DesktopSlot(com.sage.keyphone.util.DesktopSlot.KIND_WX_PAY, "", "付款码"))
-            appList.forEach {
-                add(com.sage.keyphone.util.DesktopSlot(com.sage.keyphone.util.DesktopSlot.KIND_APP, it.packageName, it.label))
-            }
+        get() = appList.map {
+            com.sage.keyphone.util.DesktopSlot(it.packageName, it.label)
         }
 
     /** 待机确认条要显示的联系人；为空表示不显示 */
@@ -1079,8 +1069,8 @@ data class UiState(
             Screen.MUSIC_LIST -> if (musicQuery.isEmpty()) "返回" else "退格"
             // 待机时右软键是通讯录入口，这是本阶段新增的快捷方式
             Screen.STANDBY -> "通讯录"
-            // 桌面右软键固定付款码
-            Screen.DESKTOP -> "付款码"
+            // 桌面右软键 = 删除光标格（付款码已移除）
+            Screen.DESKTOP -> "删除"
             else -> "返回"
         }
 
@@ -1137,7 +1127,6 @@ data class UiState(
             // 桌面上 OK 跟着光标格：空位写「添加」，有内容写「打开」
             Screen.DESKTOP -> if (desktopSlots.getOrNull(desktopIndex) == null) "添加" else "打开"
             // 付款码页中键 = 换一张图
-            Screen.PAYCODE -> "重选"
             Screen.DESKTOP_PICK -> "放这里"
             Screen.UNIT_CONVERTER, Screen.SMS_DETAIL -> " "
             // 显示设置只有最后一行（选择壁纸）的 OK 有动作，标签跟着这一行走

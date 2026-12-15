@@ -757,7 +757,6 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 之前 OK 固定是扫一扫，用户按 OK 想加格子却弹「打不开微信」，看着像两个功能一起坏了
             Screen.DESKTOP -> openOrAddDesktopSlot(_ui.value.desktopIndex)
             Screen.DESKTOP_PICK -> assignDesktopSlot()
-            Screen.PAYCODE -> repickPayCode()
             Screen.MENU -> enterMenuItem(_ui.value.menuIndex)
             Screen.SMS_LIST -> openSmsDetail()
             // 详情页只有「回复」，中键没有动作，留空不装作能做别的事
@@ -846,8 +845,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     /** 长按确认键：记事本列表删除；写短信切换收件人/正文焦点 */
     fun onConfirmLong() {
         when (_ui.value.screen) {
-            // 桌面：长按 OK = 微信扫一扫（从短按 OK 挪过来）
-            Screen.DESKTOP -> openWeChatScan()
+            // 桌面：长按 OK = 删除光标格（扫一扫已移除）
+            Screen.DESKTOP -> deleteDesktopSlot()
             Screen.NOTE_LIST -> deleteCurrentNote()
             Screen.MESSAGE_COMPOSER -> toggleSmsRecipientFocus()
             else -> Unit
@@ -993,9 +992,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         when (_ui.value.screen) {
             // 待机时右软键直接进通讯录，不用先点菜单
             Screen.STANDBY -> openContacts(fromStandby = true)
-            // 桌面右软键固定付款码（用户自己传的图）；挑内容页右软键回桌面
-            Screen.DESKTOP -> openPayCode()
-            Screen.PAYCODE -> back()
+            // 桌面右软键 = 删除光标格；挑内容页右软键回桌面
+            Screen.DESKTOP -> deleteDesktopSlot()
+            Screen.DESKTOP_PICK -> back()
             Screen.DESKTOP_PICK -> back()
             // 选项菜单展开时，右软键先收菜单，这一次不当返回用
             Screen.CONTACTS -> if (_ui.value.contactMenuOpen) {
@@ -1066,10 +1065,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             // 控制中心是从待机拉起来的浮层，返回就是回待机，不进主菜单
             Screen.CONTROL_CENTER -> _ui.update { it.copy(screen = Screen.STANDBY) }
-            // 桌面回待机；挑内容页回桌面；付款码回桌面
+            // 桌面回待机；挑内容页回桌面
             Screen.DESKTOP -> _ui.update { it.copy(screen = Screen.STANDBY) }
             Screen.DESKTOP_PICK -> _ui.update { it.copy(screen = Screen.DESKTOP) }
-            Screen.PAYCODE -> _ui.update { it.copy(screen = Screen.DESKTOP) }
             Screen.MENU -> _ui.update { it.copy(screen = Screen.STANDBY) }
             Screen.DIAL -> _ui.update { it.copy(screen = Screen.STANDBY, dialNumber = "") }
             // 短信：列表回主菜单，详情回列表并把光标停回刚才那条
@@ -4257,8 +4255,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update {
             it.copy(
                 quickContacts = com.sage.keyphone.util.QuickContacts.load(getApplication()),
-                desktopSlots = com.sage.keyphone.util.DesktopStore.load(getApplication()),
-                payCodeUri = loadPayCode()
+                desktopSlots = com.sage.keyphone.util.DesktopStore.load(getApplication())
             )
         }
         val contactsGranted = ContextCompat.checkSelfPermission(
@@ -4847,79 +4844,32 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun launchDesktopSlot(slot: com.sage.keyphone.util.DesktopSlot) {
-        when (slot.kind) {
-            com.sage.keyphone.util.DesktopSlot.KIND_APP ->
-                when (SystemIntents.openApp(getApplication(), slot.value)) {
-                    SystemIntents.AppOpenResult.OPENED -> showHint("已打开 ${slot.label}")
-                    SystemIntents.AppOpenResult.NOT_INSTALLED -> showHint("应用已卸载")
-                    SystemIntents.AppOpenResult.FAILED -> showHint("无法打开该应用")
-                }
-            com.sage.keyphone.util.DesktopSlot.KIND_WX_SCAN -> openWeChatScan()
-            // 付款码改成用户自己的图（v1.3.4 二轮）：不再尝试调起微信内部页面
-            else -> openPayCode()
+        when (SystemIntents.openApp(getApplication(), slot.packageName)) {
+            SystemIntents.AppOpenResult.OPENED -> Unit
+            SystemIntents.AppOpenResult.NOT_INSTALLED -> showHint("应用已卸载，可从桌面删掉这一格")
+            SystemIntents.AppOpenResult.FAILED -> showHint("无法打开该应用")
         }
     }
 
-    /**
-     * 微信扫一扫（中键固定动作）。
-     * 用户确认内部入口肯定打不开 → 失败就退到微信主界面，让用户自己点；
-     * 连主界面都开不了，才是真没装微信。
-     */
-    private fun openWeChatScan() {
-        if (com.sage.keyphone.util.WeChat.openScan(getApplication())) return
-        if (com.sage.keyphone.util.WeChat.openHome(getApplication())) {
-            showHint("扫一扫没直达，已打开微信，请自己点扫一扫", HINT_LONG_MS)
-        } else {
-            showHint("打不开微信，请确认已安装微信", HINT_LONG_MS)
-        }
-    }
-
-    /**
-     * 付款码（v1.3.4 二轮改成用户自己上传）：
-     * 用户确认微信付款码内部入口肯定打不开，干脆不调微信——
-     * 让用户从相册选一张自己的微信付款码截图，全屏显示给别人扫。
-     * 还没传过图 → 直接拉起选图器。
-     */
-    private fun openPayCode() {
-        if (_ui.value.payCodeUri.isEmpty()) {
-            _ui.update { it.copy(payCodePickerTick = it.payCodePickerTick + 1) }
+    /** 删除光标所在的桌面格（右软键或长按 OK 触发）；布局锁定时不动 */
+    private fun deleteDesktopSlot() {
+        val state = _ui.value
+        val idx = state.desktopIndex
+        val slot = state.desktopSlots.getOrNull(idx) ?: return
+        if (state.desktopLocked) {
+            showHint("桌面布局已锁定，先到设置解锁", HINT_LONG_MS)
             return
         }
-        _ui.update { it.copy(screen = Screen.PAYCODE) }
+        val slots = state.desktopSlots.toMutableList()
+        slots[idx] = null
+        com.sage.keyphone.util.DesktopStore.save(getApplication(), slots)
+        _ui.update { it.copy(desktopSlots = slots) }
+        showHint("已删除第 ${idx + 1} 格：${slot.label}")
     }
 
-    /** 付款码页中键：重新选一张图 */
-    private fun repickPayCode() {
-        _ui.update { it.copy(payCodePickerTick = it.payCodePickerTick + 1) }
-    }
 
-    /** 选图返回：把图复制到应用私有目录（content Uri 重启会失效，同壁纸的做法） */
-    fun onPayCodePicked(uri: Uri?) {
-        if (uri == null) return
-        viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                runCatching {
-                    val app = getApplication<Application>()
-                    val dest = java.io.File(app.filesDir, "paycode.img")
-                    val input = app.contentResolver.openInputStream(uri) ?: return@runCatching ""
-                    input.use { src -> dest.outputStream().use { out -> src.copyTo(out) } }
-                    Uri.fromFile(dest).toString()
-                }.getOrDefault("")
-            }
-            if (saved.isEmpty()) {
-                showHint("付款码图片读取失败，换一张试试", HINT_LONG_MS)
-                return@launch
-            }
-            _ui.update { it.copy(payCodeUri = saved, screen = Screen.PAYCODE) }
-            showHint("付款码已保存")
-        }
-    }
 
-    /** 读已保存的付款码图片是否存在 */
-    private fun loadPayCode(): String {
-        val file = java.io.File(getApplication<Application>().filesDir, "paycode.img")
-        return if (file.exists() && file.length() > 0) Uri.fromFile(file).toString() else ""
-    }
+
 
     /** 挑内容页确认：把选中的候选放进 desktopPickSlot 那一格 */
     private fun assignDesktopSlot() {

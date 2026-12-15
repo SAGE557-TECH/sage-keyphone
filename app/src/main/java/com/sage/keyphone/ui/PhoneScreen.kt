@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -111,13 +109,6 @@ fun PhoneScreen(
         if (ui.wallpaperPickerTick > 0) openWallpaperPicker()
     }
 
-    // 付款码图片选择（v1.3.4）：直接在 Compose 里起 ActivityResult，不用传 Activity 参数
-    val payCodePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        viewModel.onPayCodePicked(uri)
-    }
-    LaunchedEffect(ui.payCodePickerTick) {
-        if (ui.payCodePickerTick > 0) payCodePicker.launch("image/*")
-    }
 
     // 系统返回键等同于红色挂断键短按：编辑态返回、其它界面回主页。
     // 待机时交还原生行为（退出应用）；按键机没有物理返回键，这里只兜底系统手势返回。
