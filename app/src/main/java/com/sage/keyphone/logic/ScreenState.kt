@@ -37,6 +37,8 @@ enum class Screen {
     DESKTOP,
     /** v1.3.4：给桌面某一格挑内容（微信扫一扫/付款码 或 已安装应用） */
     DESKTOP_PICK,
+    /** v1.3.4：付款码——用户自己上传的付款码图片，全屏显示给别人扫 */
+    PAYCODE,
     CALL_LOG,
     SETTINGS,
     SETTINGS_SOUND,
@@ -475,6 +477,10 @@ data class UiState(
     val desktopPickSlot: Int = 0,
     /** 挑内容列表的光标 */
     val desktopPickIndex: Int = 0,
+    /** 用户上传的付款码图片（file:// 路径，空 = 还没传） */
+    val payCodeUri: String = "",
+    /** 选图信号（跟壁纸同一套 tick 机制） */
+    val payCodePickerTick: Int = 0,
     /** 布局锁定（v1.3.4）：锁上后我的应用不能置顶/取消、桌面不能删/加 */
     val appListLocked: Boolean = false,
     val desktopLocked: Boolean = false,
@@ -1130,6 +1136,8 @@ data class UiState(
             Screen.GALLERY_VIEW -> "系统看图"
             // 桌面中键固定扫一扫（数字键负责打开各格）；挑内容页中键放进来
             Screen.DESKTOP -> "扫一扫"
+            // 付款码页中键 = 换一张图
+            Screen.PAYCODE -> "重选"
             Screen.DESKTOP_PICK -> "放这里"
             Screen.UNIT_CONVERTER, Screen.SMS_DETAIL -> " "
             // 显示设置只有最后一行（选择壁纸）的 OK 有动作，标签跟着这一行走

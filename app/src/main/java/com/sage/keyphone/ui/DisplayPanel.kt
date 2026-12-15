@@ -95,6 +95,7 @@ import com.sage.keyphone.ui.tools.CalculatorScreen
 import com.sage.keyphone.ui.tools.CalendarScreen
 import com.sage.keyphone.ui.tools.DesktopPickScreen
 import com.sage.keyphone.ui.tools.DesktopScreen
+import com.sage.keyphone.ui.tools.PayCodeScreen
 import com.sage.keyphone.ui.tools.NoteEditScreen
 import com.sage.keyphone.ui.about.AboutScreen
 import com.sage.keyphone.ui.settings.AccessibilitySettingsScreen
@@ -225,6 +226,7 @@ private fun ScreenContent(
         Screen.SETTINGS_QUICK -> QuickContactsScreen(ui)
         Screen.DESKTOP -> DesktopScreen(ui)
         Screen.DESKTOP_PICK -> DesktopPickScreen(ui)
+        Screen.PAYCODE -> PayCodeScreen(ui)
         Screen.SETTINGS_QUICK_PICK -> QuickContactPickScreen(ui)
         Screen.TOOLS -> ToolsMenuScreen(ui)
         Screen.CALCULATOR -> CalculatorScreen(ui)

@@ -756,6 +756,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 桌面中键固定扫一扫；挑内容页把选中的放进格子
             Screen.DESKTOP -> openWeChatScan()
             Screen.DESKTOP_PICK -> assignDesktopSlot()
+            Screen.PAYCODE -> repickPayCode()
             Screen.MENU -> enterMenuItem(_ui.value.menuIndex)
             Screen.SMS_LIST -> openSmsDetail()
             // 详情页只有「回复」，中键没有动作，留空不装作能做别的事
@@ -989,8 +990,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         when (_ui.value.screen) {
             // 待机时右软键直接进通讯录，不用先点菜单
             Screen.STANDBY -> openContacts(fromStandby = true)
-            // 桌面右软键固定付款码；挑内容页右软键回桌面
-            Screen.DESKTOP -> openWeChatPay()
+            // 桌面右软键固定付款码（用户自己传的图）；挑内容页右软键回桌面
+            Screen.DESKTOP -> openPayCode()
+            Screen.PAYCODE -> back()
             Screen.DESKTOP_PICK -> back()
             // 选项菜单展开时，右软键先收菜单，这一次不当返回用
             Screen.CONTACTS -> if (_ui.value.contactMenuOpen) {
@@ -1061,9 +1063,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             // 控制中心是从待机拉起来的浮层，返回就是回待机，不进主菜单
             Screen.CONTROL_CENTER -> _ui.update { it.copy(screen = Screen.STANDBY) }
-            // 桌面回待机；挑内容页回桌面
+            // 桌面回待机；挑内容页回桌面；付款码回桌面
             Screen.DESKTOP -> _ui.update { it.copy(screen = Screen.STANDBY) }
             Screen.DESKTOP_PICK -> _ui.update { it.copy(screen = Screen.DESKTOP) }
+            Screen.PAYCODE -> _ui.update { it.copy(screen = Screen.DESKTOP) }
             Screen.MENU -> _ui.update { it.copy(screen = Screen.STANDBY) }
             Screen.DIAL -> _ui.update { it.copy(screen = Screen.STANDBY, dialNumber = "") }
             // 短信：列表回主菜单，详情回列表并把光标停回刚才那条
@@ -4251,7 +4254,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update {
             it.copy(
                 quickContacts = com.sage.keyphone.util.QuickContacts.load(getApplication()),
-                desktopSlots = com.sage.keyphone.util.DesktopStore.load(getApplication())
+                desktopSlots = com.sage.keyphone.util.DesktopStore.load(getApplication()),
+                payCodeUri = loadPayCode()
             )
         }
         val contactsGranted = ContextCompat.checkSelfPermission(
@@ -4848,7 +4852,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     SystemIntents.AppOpenResult.FAILED -> showHint("无法打开该应用")
                 }
             com.sage.keyphone.util.DesktopSlot.KIND_WX_SCAN -> openWeChatScan()
-            else -> openWeChatPay()
+            // 付款码改成用户自己的图（v1.3.4 二轮）：不再尝试调起微信内部页面
+            else -> openPayCode()
         }
     }
 
@@ -4866,14 +4871,51 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 微信付款码（右软键固定动作），同样有主界面兜底 */
-    private fun openWeChatPay() {
-        if (com.sage.keyphone.util.WeChat.open(getApplication(), com.sage.keyphone.util.WeChat.ACT_PAY)) return
-        if (com.sage.keyphone.util.WeChat.openHome(getApplication())) {
-            showHint("付款码没直达，已打开微信，请自己点付款码", HINT_LONG_MS)
-        } else {
-            showHint("打不开微信，请确认已安装微信", HINT_LONG_MS)
+    /**
+     * 付款码（v1.3.4 二轮改成用户自己上传）：
+     * 用户确认微信付款码内部入口肯定打不开，干脆不调微信——
+     * 让用户从相册选一张自己的微信付款码截图，全屏显示给别人扫。
+     * 还没传过图 → 直接拉起选图器。
+     */
+    private fun openPayCode() {
+        if (_ui.value.payCodeUri.isEmpty()) {
+            _ui.update { it.copy(payCodePickerTick = it.payCodePickerTick + 1) }
+            return
         }
+        _ui.update { it.copy(screen = Screen.PAYCODE) }
+    }
+
+    /** 付款码页中键：重新选一张图 */
+    private fun repickPayCode() {
+        _ui.update { it.copy(payCodePickerTick = it.payCodePickerTick + 1) }
+    }
+
+    /** 选图返回：把图复制到应用私有目录（content Uri 重启会失效，同壁纸的做法） */
+    fun onPayCodePicked(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val app = getApplication<Application>()
+                    val dest = java.io.File(app.filesDir, "paycode.img")
+                    val input = app.contentResolver.openInputStream(uri) ?: return@runCatching ""
+                    input.use { src -> dest.outputStream().use { out -> src.copyTo(out) } }
+                    Uri.fromFile(dest).toString()
+                }.getOrDefault("")
+            }
+            if (saved.isEmpty()) {
+                showHint("付款码图片读取失败，换一张试试", HINT_LONG_MS)
+                return@launch
+            }
+            _ui.update { it.copy(payCodeUri = saved, screen = Screen.PAYCODE) }
+            showHint("付款码已保存")
+        }
+    }
+
+    /** 读已保存的付款码图片是否存在 */
+    private fun loadPayCode(): String {
+        val file = java.io.File(getApplication<Application>().filesDir, "paycode.img")
+        return if (file.exists() && file.length() > 0) Uri.fromFile(file).toString() else ""
     }
 
     /** 挑内容页确认：把选中的候选放进 desktopPickSlot 那一格 */

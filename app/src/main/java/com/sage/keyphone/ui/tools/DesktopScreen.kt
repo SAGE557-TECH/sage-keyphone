@@ -159,7 +159,7 @@ fun DesktopPickScreen(ui: UiState) {
                 title = item.label,
                 subtitle = when (item.kind) {
                     DesktopSlot.KIND_WX_SCAN -> "微信扫一扫"
-                    DesktopSlot.KIND_WX_PAY -> "微信付款码"
+                    DesktopSlot.KIND_WX_PAY -> "自己的付款码图（从相册选）"
                     else -> item.value
                 },
                 selected = index == ui.desktopPickIndex
