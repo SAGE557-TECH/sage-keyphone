@@ -879,6 +879,27 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 refreshGalleryFolders()
             }
             "TOOLS" -> _ui.update { it.copy(screen = Screen.TOOLS, toolIndex = 0) }
+            "REQUEST_PIN" -> {
+                // debug：走真实 requestPinShortcut（应弹我们的 ConfirmPinShortcutActivity 确认页）
+                val app = getApplication<Application>()
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    val sm = app.getSystemService(android.content.pm.ShortcutManager::class.java)
+                    val target = Intent().setComponent(
+                        android.content.ComponentName(
+                            com.sage.keyphone.BuildConfig.APPLICATION_ID,
+                            "${com.sage.keyphone.BuildConfig.APPLICATION_ID}.MainActivity"
+                        )
+                    ).setAction(Intent.ACTION_MAIN)
+                    val info = android.content.pm.ShortcutInfo.Builder(app, "dbg_pin_test")
+                        .setShortLabel("钉测试")
+                        .setIntent(target)
+                        .build()
+                    runCatching {
+                        sm?.setDynamicShortcuts(listOf(info))
+                        sm?.requestPinShortcut(info, null)
+                    }
+                }
+            }
             "SIMULATE_SHORTCUT" -> {
                 // debug：发一条与微信同款的 INSTALL_SHORTCUT 广播，验证动态 receiver 能收到
                 val app = getApplication<Application>()
@@ -4820,8 +4841,11 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     /** 待机左软键：打开桌面 */
     private fun openDesktop() {
         // 不是默认桌面时读不到 pinned / 长按快捷方式，提前讲清楚，别让用户以为功能坏了
-        if (!com.sage.keyphone.util.ShortcutKit.canReceiveShortcuts(getApplication())) {
+        val app = getApplication<Application>()
+        if (!com.sage.keyphone.util.ShortcutKit.canReceiveShortcuts(app)) {
             showHint("把 SAGE 设为默认桌面才能接收「添加到桌面」", HINT_LONG_MS)
+        } else if (!com.sage.keyphone.util.ShortcutKit.canPinShortcuts(app)) {
+            showHint("系统判定此桌面不支持钉快捷方式，微信会提示无法添加", HINT_LONG_MS)
         }
         _ui.update {
             it.copy(
@@ -4919,7 +4943,11 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     private fun launchAppShortcut() {
         val state = _ui.value
         val item = state.appShortcuts.getOrNull(state.appShortcutIndex) ?: return
-        if (!com.sage.keyphone.util.ShortcutKit.launchUri(getApplication(), item.intentUri)) {
+        // 走 LauncherApps.startShortcut（内部 Activity 用普通 startActivity 打不开，用户实测过）
+        if (!com.sage.keyphone.util.ShortcutKit.launchAppShortcut(
+                getApplication(), item.packageName, item.id, item.intentUri
+            )
+        ) {
             showHint("快捷方式打不开，可能原应用已改动", HINT_LONG_MS)
         }
     }

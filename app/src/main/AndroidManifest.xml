@@ -151,15 +151,18 @@
             android:screenOrientation="portrait"
             android:resizeableActivity="false"
             android:windowSoftInputMode="stateAlwaysHidden|adjustNothing">
-            <!--
-                v1.1.0：同时声明 LAUNCHER 与 HOME。
-                HOME + DEFAULT 让本应用出现在「默认桌面」候选列表里——按键机用户可以把整台机器
-                变成一台真正的按键机；不设为主桌面时，这一条对启动方式没有任何影响。
-                两个 category 放在同一个 filter 里，桌面图标与 Home 键走的是同一个入口。
-            -->
+            <!-- 桌面图标入口（应用列表里能点到） -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!--
+                v1.3.4：HOME 单独一个 filter（原来是 LAUNCHER+HOME 混在一起）。
+                标准 Launcher 都是 HOME+DEFAULT 独立声明；部分 ROM 在判断
+                「默认桌面是否支持钉快捷方式」时会看这个 filter，混写可能被当成普通应用。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
@@ -235,6 +238,19 @@
         </receiver>
 
     
+        <!-- v1.3.4：默认桌面的「钉快捷方式」确认页 —— 缺它 isRequestPinShortcutSupported=false，
+             微信「添加到桌面」会直接无法添加（Lawnchair 等桌面都有这一页） -->
+        <activity
+            android:name=".util.ConfirmPinShortcutActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- v1.3.4：接收应用「添加到桌面」的老式广播（微信/阿里系常用） -->
         <receiver
             android:name=".util.ShortcutInstallReceiver"

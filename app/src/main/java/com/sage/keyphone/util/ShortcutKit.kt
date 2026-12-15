@@ -44,6 +44,50 @@ object ShortcutKit {
 
     fun keyOf(packageName: String, shortcutId: String): String = "$packageName/$shortcutId"
 
+    /**
+     * 系统是否允许本应用（默认桌面）接收「钉快捷方式」请求。
+     * false 时应用的 requestPinShortcut 会直接失败（微信那边就弹「无法添加」）。
+     */
+    fun canPinShortcuts(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        val sm = context.getSystemService(ShortcutManager::class.java) ?: return false
+        return runCatching { sm.isRequestPinShortcutSupported }.getOrDefault(false)
+    }
+
+    /**
+     * 启动「长按图标」列出的某个应用快捷方式（微信：扫一扫/收付款/我的二维码）。
+     *
+     * 必须先走 LauncherApps.startShortcut(ShortcutInfo)：这类 dynamic shortcut 的目标是
+     * 应用内部 Activity（未导出），普通 startActivity(parseUri) 会被拒/找不到——用户实测
+     * 「快捷方式键无法打开」就是之前只走了 parseUri。startShortcut 由系统代理启动，launcher 身份可用。
+     * 失败才退回 intentUri。
+     */
+    fun launchAppShortcut(context: Context, packageName: String, shortcutId: String, intentUri: String): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val la = context.getSystemService(LauncherApps::class.java)
+            val info = runCatching {
+                la?.getShortcuts(
+                    LauncherApps.ShortcutQuery()
+                        .setPackage(packageName)
+                        .setShortcutIds(listOf(shortcutId))
+                        .setQueryFlags(
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                                LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                                LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+                        ),
+                    Process.myUserHandle()
+                )?.firstOrNull { it.id == shortcutId }
+            }.getOrNull()
+            if (info != null) {
+                val ok = runCatching {
+                    la?.startShortcut(info, null as android.graphics.Rect?, null as android.os.Bundle?)
+                }.isSuccess
+                if (ok) return true
+            }
+        }
+        return launchUri(context, intentUri)
+    }
+
     /** 本应用当前是不是「能读别人快捷方式」的默认桌面（决定 pinned 同步与长按快捷方式能不能用） */
     fun canReceiveShortcuts(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
@@ -231,35 +275,13 @@ object ShortcutKit {
         }.getOrDefault("")
     }
 
-    /** 按保存的 Intent 启动快捷方式；失败返回 false */
+    /** 启动桌面上的快捷方式格：先 LauncherApps.startShortcut（内部 Activity 也开得了），再退 intentUri */
     fun launch(context: Context, slot: DesktopSlot): Boolean {
-        if (slot.intentUri.isNotEmpty()) {
-            val opened = runCatching {
-                val intent = Intent.parseUri(slot.intentUri, Intent.URI_INTENT_SCHEME)
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
-            }.isSuccess
-            if (opened) return true
+        if (slot.shortcutId.isNotEmpty() &&
+            launchAppShortcut(context, slot.packageName, slot.shortcutId, slot.intentUri)
+        ) {
+            return true
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && slot.shortcutId.isNotEmpty()) {
-            val launcherApps = context.getSystemService(LauncherApps::class.java)
-            // 用 ShortcutInfo 这版 startShortcut（String+id 的 5 参数重载是更高版本才有）
-            val info = runCatching {
-                launcherApps.getShortcuts(
-                    LauncherApps.ShortcutQuery()
-                        .setPackage(slot.packageName)
-                        .setQueryFlags(ShortcutManager.FLAG_MATCH_PINNED),
-                    Process.myUserHandle()
-                )?.firstOrNull { it.id == slot.shortcutId }
-            }.getOrNull() ?: return false
-            return runCatching {
-                launcherApps.startShortcut(
-                    info,
-                    null as android.graphics.Rect?,
-                    null as android.os.Bundle?
-                )
-            }.isSuccess
-        }
-        return false
+        return launchUri(context, slot.intentUri)
     }
 }
