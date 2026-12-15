@@ -583,7 +583,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.TOOLS -> moveTool(step)
             Screen.CONTACTS -> if (!moveContactMenu(step)) moveContact(step)
             Screen.CONTACT_EDIT -> shiftContactEditField()
-            Screen.APP_LIST -> moveApp(step)
+            Screen.APP_LIST -> moveAppVertical(step)
             Screen.CALL_LOG -> moveCallLog(step)
             Screen.SETTINGS -> moveSetting(step)
             Screen.SETTINGS_SOUND -> moveSound(step)
@@ -646,7 +646,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 openAppList(fromStandby = true)
             }
             // 「我的应用」左右方向键：常用页 ⇄ 全部页
-            Screen.APP_LIST -> toggleAppView()
+            Screen.APP_LIST -> moveAppHorizontal(step)
             // 文件管理：左右方向键都回上一级目录，比按右软键更符合「层层往外退」的直觉；
             // 到根了同样退回主菜单，否则这两个键在根目录就是失效的
             Screen.FILE_MANAGER -> if (!fileParent()) {
@@ -4696,16 +4696,56 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun moveApp(step: Int) {
-        _ui.update {
-            if (it.appView == APP_VIEW_PINNED) {
-                // 常用页：流式走格子（1→2→3…），到末尾绕回第一个，与列表页手感一致
-                val size = it.pinnedAppList.size
-                if (size == 0) it else it.copy(pinIndex = wrap(it.pinIndex + step, size))
+    /**
+     * 上下键（v1.3.3，3×3）：
+     * - 常用页：按列上下走（±3）；**第一行再按上 → 切到全部页**
+     * - 全部页：列表上下走；**顶部再按上 → 切回常用页**
+     *
+     * 为什么把「切视图」从左右挪到上下越界：3×3 以后左右是格子横移，
+     * 再拿左右切换会和移动打架；「顶到头再按上」是老人也懂的边界行为。
+     */
+    private fun moveAppVertical(step: Int) {
+        _ui.update { state ->
+            if (state.appView == APP_VIEW_PINNED) {
+                val list = state.pinnedAppList
+                if (list.isEmpty()) return@update state.copy(appView = APP_VIEW_ALL, appIndex = 0)
+                val rows = (list.size + 2) / 3
+                val row = state.pinIndex / 3
+                val col = state.pinIndex % 3
+                val targetRow = row + step
+                if (targetRow < 0) {
+                    state.copy(appView = APP_VIEW_ALL, appIndex = 0, appQuery = "")
+                } else {
+                    val idx = wrap(targetRow, rows) * 3 + col
+                    state.copy(pinIndex = if (idx < list.size) idx else list.size - 1)
+                }
             } else {
-                val size = it.visibleAppList.size
-                if (size == 0) it else it.copy(appIndex = wrap(it.appIndex + step, size))
+                val size = state.visibleAppList.size
+                when {
+                    size == 0 -> state
+                    step < 0 && state.appIndex == 0 -> state.copy(appView = APP_VIEW_PINNED, pinIndex = 0)
+                    else -> state.copy(appIndex = wrap(state.appIndex + step, size))
+                }
             }
+        }
+    }
+
+    /** 左右键（v1.3.3，3×3）：常用页行内横移；全部页左右 = 切回常用页 */
+    private fun moveAppHorizontal(step: Int) {
+        if (_ui.value.appView == APP_VIEW_ALL) {
+            toggleAppView()
+            return
+        }
+        _ui.update { state ->
+            val size = state.pinnedAppList.size
+            if (size == 0) return@update state
+            val row = state.pinIndex / 3
+            val col = state.pinIndex % 3
+            val nextCol = wrap(col + step, 3)
+            val idx = row * 3 + nextCol
+            // 这一行不满 3 个时（如只剩 1 个），横移停在当前行最后一个，不跳到下一行
+            val lastInRow = minOf(row * 3 + 2, size - 1)
+            state.copy(pinIndex = if (idx <= lastInRow) idx else state.pinIndex)
         }
     }
 

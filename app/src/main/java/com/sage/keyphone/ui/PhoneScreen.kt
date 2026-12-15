@@ -5,7 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -126,7 +126,10 @@ fun PhoneScreen(
                     .fillMaxSize()
                     .background(PhoneBody)
                     // 系统状态栏/导航栏常显，内容要让出这两条；背景仍画满整屏，栏底下也是机身色
-                    .safeDrawingPadding()
+                    // v1.3.3：只避让状态栏/导航栏，**不避让输入法**。
+                    // safeDrawing 包含 ime insets，键盘一弹内容就被整体顶上去；
+                    // 配合 Manifest 的 adjustNothing，输入法改为叠加在界面之上。
+                    .systemBarsPadding()
             ) {
                 DisplayPanel(
                     ui = ui,

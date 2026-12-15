@@ -800,7 +800,8 @@ private fun AppListTabs(ui: UiState) {
             weight = if (onPinned) FontWeight.Bold else FontWeight.Normal
         )
         Spacer(Modifier.weight(1f))
-        Mono("←→", lcdSp(8f), ScreenDim.copy(alpha = 0.7f))
+        // 切换提示：常用页「到顶再按▲」，全部页「◀ 回常用」
+        Mono(if (onPinned) "▲顶切换" else "◀回常用", lcdSp(8f), ScreenDim.copy(alpha = 0.7f))
         Spacer(Modifier.weight(1f))
         Mono(
             text = if (ui.appQuery.isEmpty()) "全部 $all" else "搜 ${ui.appQuery}  $all",
