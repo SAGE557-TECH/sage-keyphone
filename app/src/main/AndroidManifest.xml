@@ -234,6 +234,15 @@
             </intent-filter>
         </receiver>
 
-    </application>
+    
+        <!-- v1.3.4：接收应用「添加到桌面」的老式广播（微信/阿里系常用） -->
+        <receiver
+            android:name=".util.ShortcutInstallReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.android.launcher.action.INSTALL_SHORTCUT" />
+            </intent-filter>
+        </receiver>
+</application>
 
 </manifest>

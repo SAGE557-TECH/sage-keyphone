@@ -882,7 +882,11 @@ data class UiState(
     /** 桌面挑内容页的候选：只列已安装应用（扫一扫/付款码已按用户要求移除） */
     val desktopPickCandidates: List<com.sage.keyphone.util.DesktopSlot>
         get() = appList.map {
-            com.sage.keyphone.util.DesktopSlot(it.packageName, it.label)
+            com.sage.keyphone.util.DesktopSlot(
+                kind = com.sage.keyphone.util.DesktopSlot.KIND_APP,
+                packageName = it.packageName,
+                label = it.label
+            )
         }
 
     /** 待机确认条要显示的联系人；为空表示不显示 */

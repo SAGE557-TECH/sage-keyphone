@@ -874,6 +874,19 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 refreshGalleryFolders()
             }
             "TOOLS" -> _ui.update { it.copy(screen = Screen.TOOLS, toolIndex = 0) }
+            "TEST_SHORTCUT" -> {
+                // debug：模拟「应用添加到桌面」——塞一个打开 DeepSeek 的快捷方式
+                val target = Intent().setComponent(
+                    android.content.ComponentName(
+                        com.sage.keyphone.BuildConfig.APPLICATION_ID,
+                        "${'$'}{com.sage.keyphone.BuildConfig.APPLICATION_ID}.MainActivity"
+                    )
+                )
+                com.sage.keyphone.util.ShortcutKit.add(getApplication(), "测试快捷方式", target, null, null)
+                _ui.update {
+                    it.copy(desktopSlots = com.sage.keyphone.util.DesktopStore.load(getApplication()))
+                }
+            }
             "CALENDAR" -> {
                 goToday()
                 _ui.update { it.copy(screen = Screen.CALENDAR) }
@@ -4252,6 +4265,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     /** 从系统设置页返回时权限可能已变更，回到前台再核对一次 */
     fun onHostResume() {
         // 每次回到前台都重读一次常用联系人：号码可能在系统通讯录里被改过
+        com.sage.keyphone.util.ShortcutKit.syncPinned(getApplication())
         _ui.update {
             it.copy(
                 quickContacts = com.sage.keyphone.util.QuickContacts.load(getApplication()),
@@ -4844,13 +4858,18 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun launchDesktopSlot(slot: com.sage.keyphone.util.DesktopSlot) {
+        if (slot.kind == com.sage.keyphone.util.DesktopSlot.KIND_SHORTCUT) {
+            if (!com.sage.keyphone.util.ShortcutKit.launch(getApplication(), slot)) {
+                showHint("快捷方式打不开，可能原应用已改动", HINT_LONG_MS)
+            }
+            return
+        }
         when (SystemIntents.openApp(getApplication(), slot.packageName)) {
             SystemIntents.AppOpenResult.OPENED -> Unit
             SystemIntents.AppOpenResult.NOT_INSTALLED -> showHint("应用已卸载，可从桌面删掉这一格")
             SystemIntents.AppOpenResult.FAILED -> showHint("无法打开该应用")
         }
     }
-
     /** 删除光标所在的桌面格（右软键或长按 OK 触发）；布局锁定时不动 */
     private fun deleteDesktopSlot() {
         val state = _ui.value
@@ -4863,6 +4882,15 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val slots = state.desktopSlots.toMutableList()
         slots[idx] = null
         com.sage.keyphone.util.DesktopStore.save(getApplication(), slots)
+        // 快捷方式删了就别在下次同步时自动补回来
+        if (slot.kind == com.sage.keyphone.util.DesktopSlot.KIND_SHORTCUT &&
+            slot.packageName.isNotEmpty() && slot.shortcutId.isNotEmpty()
+        ) {
+            com.sage.keyphone.util.ShortcutKit.ignore(
+                getApplication(),
+                com.sage.keyphone.util.ShortcutKit.keyOf(slot.packageName, slot.shortcutId)
+            )
+        }
         _ui.update { it.copy(desktopSlots = slots) }
         showHint("已删除第 ${idx + 1} 格：${slot.label}")
     }

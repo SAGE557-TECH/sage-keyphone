@@ -12,11 +12,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sage.keyphone.logic.UiState
@@ -102,7 +106,11 @@ private fun DesktopCell(slot: DesktopSlot?, selected: Boolean) {
                 FontWeight.Bold
             )
         } else {
-            AppIcon(slot.packageName, slot.label, 34.dp)
+            if (slot.kind == DesktopSlot.KIND_APP) {
+                AppIcon(slot.packageName, slot.label, 34.dp)
+            } else {
+                ShortcutIcon(slot.iconFile, slot.label, 34.dp)
+            }
             Spacer(Modifier.height(4.dp))
             Mono(
                 slot.label,
@@ -110,6 +118,44 @@ private fun DesktopCell(slot: DesktopSlot?, selected: Boolean) {
                 if (selected) ScreenLight else ScreenInk,
                 FontWeight.Bold
             )
+        }
+    }
+}
+
+/**
+ * 应用「添加到桌面」的快捷方式图标：icons 存在 filesDir/shortcut_icons/<iconFile>。
+ * 解码放 IO 线程；文件丢了退回首字占位（不空白，用户至少认出是哪一格）。
+ */
+@Composable
+private fun ShortcutIcon(iconFile: String, label: String, size: androidx.compose.ui.unit.Dp) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+        initialValue = null,
+        iconFile
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (iconFile.isEmpty()) null else runCatching {
+                val file = java.io.File(java.io.File(context.filesDir, com.sage.keyphone.util.ShortcutKit.ICON_DIR), iconFile)
+                if (!file.exists()) null
+                else android.graphics.BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val image = bmp
+    if (image != null) {
+        androidx.compose.foundation.Image(
+            bitmap = image,
+            contentDescription = null,
+            modifier = Modifier.size(size)
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .background(ScreenDim.copy(alpha = 0.18f), RoundedCornerShape(6.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Mono(label.take(1), lcdSp(11f), ScreenDim, FontWeight.Bold)
         }
     }
 }

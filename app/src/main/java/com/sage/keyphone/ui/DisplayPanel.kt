@@ -49,6 +49,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -309,7 +310,14 @@ private fun StandbyContent(clock: ClockInfo, ui: UiState) {
                     .allowHardware(false)
                     .build(),
                 contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
+                // 用户反馈壁纸四周露底（显示面积小一圈）。图本身可能带边框/留白，
+                // Crop 只能铺满、不能裁边；再放大 12% 让溢出的边被屏幕圆角裁掉
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.12f
+                        scaleY = 1.12f
+                    },
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 onSuccess = { state ->
                     // 采样失败不影响显示：拿不到亮度就按深色壁纸处理（白字），绝不抛
