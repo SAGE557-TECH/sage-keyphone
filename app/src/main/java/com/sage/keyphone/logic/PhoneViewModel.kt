@@ -1276,31 +1276,60 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 打开系统闹钟列表。
+     * 打开系统闹钟（v1.3.4）。
      *
-     * 之前本应用自己有一套闹钟（碰一下才响、只在本应用运行时有效），
-     * 和系统闹钟并存只会让老人困惑「到底哪个会响」。现在只做入口，响铃交给系统。
-     * 先试「显示闹钟列表」，不行再退到「新建闹钟」，最后退到时钟应用首页。
+     * 先走标准 action（多数 ROM 支持）；**不接的再按本机品牌猜时钟包名**直接拉起——
+     * 有些厂商标配的时钟不响应 AlarmClock 的 action，但它的 launcher 入口一定在。
+     * 做一个弹窗列表让用户选？不：老人只想要「按一下就开时钟」，
+     * 品牌是启动时确定的（Build.MANUFACTURER），按候选顺序试，打不开才提示。
      */
     private fun openSystemAlarm() {
         val context = getApplication<Application>()
-        val shown = runCatching {
+        fun tryAction(action: String): Boolean = runCatching {
             context.startActivity(
-                android.content.Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+                android.content.Intent(action)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }.isSuccess
-        if (shown) return
-        val fallback = runCatching {
-            context.startActivity(
-                android.content.Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }.isSuccess
-        if (fallback) return
-        // 两个标准入口都打不开：说明这台机器确实没有闹钟应用，把格子标灰，别让人反复按
+
+        if (tryAction(android.provider.AlarmClock.ACTION_SHOW_ALARMS)) return
+        if (tryAction(android.provider.AlarmClock.ACTION_SET_ALARM)) return
+
+        for (pkg in brandClockPackages()) {
+            // 用 setPackage + MAIN/LAUNCHER 拉 launcher 入口；startActivity 不受
+            // 包可见性限制（resolveActivity / getLaunchIntentForPackage 才受限）
+            val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                .setPackage(pkg)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(launcher) }.isSuccess) return
+        }
+
+        // 标准接口 + 品牌包名都打不开：这台机器确实没有时钟/闹钟应用（模拟器/精简 ROM）
         _ui.update { it.copy(alarmAvailable = false) }
         showHint("本机没有可用的闹钟应用", HINT_LONG_MS)
+    }
+
+    /**
+     * 各品牌时钟/闹钟的常见包名。
+     * 同一品牌不同机型/ROM 写法可能不同，所以按「最可能 → 备选」给候选，逐个试到能开为止。
+     * 用 Build.BRAND + MANUFACTURER + DEVICE 三个一起判，避免个别机型 brand 被改写成通用值。
+     */
+    private fun brandClockPackages(): List<String> {
+        val id = "${android.os.Build.BRAND} ${android.os.Build.MANUFACTURER} ${android.os.Build.DEVICE}".lowercase()
+        return when {
+            id.contains("vivo") || id.contains("iqoo") ->
+                listOf("com.vivo.clock", "com.android.BBKClock", "com.vivo.alarmclock")
+            id.contains("huawei") || id.contains("honor") ->
+                listOf("com.huawei.clock", "com.honor.clock")
+            id.contains("xiaomi") || id.contains("redmi") || id.contains("poco") ->
+                listOf("com.android.deskclock", "com.miui.clock")
+            id.contains("oppo") || id.contains("oneplus") || id.contains("realme") ->
+                listOf("com.coloros.alarmclock", "com.oplus.alarmclock", "com.oneplus.deskclock")
+            id.contains("samsung") -> listOf("com.sec.android.app.clockpackage")
+            id.contains("meizu") -> listOf("com.meizu.clock")
+            else -> listOf("com.android.deskclock")
+        }
     }
 
     /** 跳系统面板的三个开关共用一套说辞：先提示为什么不能在这里改，再打开面板 */
