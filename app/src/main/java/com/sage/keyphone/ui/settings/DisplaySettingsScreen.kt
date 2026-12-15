@@ -42,8 +42,8 @@ fun DisplaySettingsScreen(ui: UiState) {
         ) { index, slot ->
             when (index) {
                 0 -> ValueRow(
-                    title = if (ui.powerSaving) "亮度（省电锁1档）" else "亮度",
-                    value = "${ui.effectiveBrightness} 档 ◀▶",
+                    title = "亮度",
+                    value = "${ui.effectiveBrightness} 档",
                     selected = ui.displayIndex == 0,
                     modifier = slot
                 )
@@ -52,11 +52,16 @@ fun DisplaySettingsScreen(ui: UiState) {
                     ui.displayIndex == 1, modifier = slot
                 )
                 2 -> ValueRow(
-                    "界面缩放", "${ui.uiScale.label} ◀▶", ui.displayIndex == 2, modifier = slot
+                    "界面缩放", ui.uiScale.label, ui.displayIndex == 2, modifier = slot
+                )
+                // v1.3.3：壁纸显示开关放这里；关掉后主页按纯色渲染，已选的图不删
+                3 -> ValueRow(
+                    "壁纸显示", if (ui.wallpaperEnabled) "开" else "关",
+                    ui.displayIndex == 3, modifier = slot
                 )
                 else -> ValueRow(
                     "选择壁纸", if (ui.wallpaperUri.isEmpty()) "默认" else "已设置（OK 选图）",
-                    ui.displayIndex == 3, modifier = slot
+                    ui.displayIndex == 4, modifier = slot
                 )
             }
         }

@@ -160,7 +160,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     } ?: SceneProfile.STANDARD,
                     brightness = settingsPrefs.getInt(KEY_BRIGHTNESS, BRIGHTNESS_MAX),
                     timeoutIndex = settingsPrefs.getInt(KEY_TIMEOUT, 1),
-                    powerSaving = settingsPrefs.getBoolean(KEY_POWER_SAVE, false),
+                    powerSaving = false,
+                    wallpaperEnabled = settingsPrefs.getBoolean(KEY_WALLPAPER_ENABLED, true),
                     ringtoneCall = settingsPrefs.getInt(KEY_RING_CALL, 0),
                     ringtoneSms = settingsPrefs.getInt(KEY_RING_SMS, 1),
                     sentMessageCount = settingsPrefs.getInt(KEY_SENT_COUNT, 0),
@@ -182,6 +183,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     brightness = loaded.brightness.coerceIn(BRIGHTNESS_MIN, BRIGHTNESS_MAX),
                     timeoutIndex = loaded.timeoutIndex.coerceIn(0, SCREEN_TIMEOUT_LABELS.size - 1),
                     powerSaving = loaded.powerSaving,
+                    wallpaperEnabled = loaded.wallpaperEnabled,
                     ringtoneCall = loaded.ringtoneCall.coerceIn(0, RINGTONE_NAMES.size - 1),
                     ringtoneSms = loaded.ringtoneSms.coerceIn(0, RINGTONE_NAMES.size - 1),
                     sentMessageCount = loaded.sentMessageCount,
@@ -777,9 +779,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 挑人页：把选中的联系人绑到这个位（快照姓名与号码）
             Screen.SETTINGS_QUICK_PICK -> bindQuickContact()
             Screen.STORAGE -> activateStorageRow(_ui.value.storageIndex)
-            // 显示设置第 4 行：选择壁纸
-            Screen.SETTINGS_DISPLAY ->
-                if (_ui.value.displayIndex == 3) requestWallpaperPicker() else Unit
+            // 显示设置：第 4 行壁纸开关，第 5 行选壁纸
+            Screen.SETTINGS_DISPLAY -> when (_ui.value.displayIndex) {
+                3 -> toggleWallpaperEnabled()
+                4 -> requestWallpaperPicker()
+                else -> Unit
+            }
             Screen.TOOLS -> enterTool(_ui.value.toolIndex)
             Screen.CALCULATOR -> calculatorEquals()
             Screen.CALENDAR -> goToday()
@@ -844,6 +849,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 refreshGalleryFolders()
             }
             "TOOLS" -> _ui.update { it.copy(screen = Screen.TOOLS, toolIndex = 0) }
+            "CALENDAR" -> {
+                goToday()
+                _ui.update { it.copy(screen = Screen.CALENDAR) }
+            }
             "CALCULATOR" -> _ui.update { it.copy(screen = Screen.CALCULATOR) }
             "MEDIA" -> _ui.update { it.copy(screen = Screen.MEDIA, mediaIndex = 0) }
             "MUSIC_LIST" -> _ui.update { it.copy(screen = Screen.MUSIC_LIST) }
@@ -1232,7 +1241,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         when (_ui.value.controlIndex) {
             // 确认键 = 换下一档，不用先进"编辑"再退出
             ControlRow.PROFILE -> shiftProfile(1)
-            ControlRow.VOLUME -> toggleVolumeMute()
+            // v1.3.3：OK 改成「加一档」（0~5 循环），不再只是静音切换——
+            // 用户按了没变化，以为按键坏了
+            ControlRow.VOLUME -> stepVolumeCycle()
             ControlRow.BRIGHTNESS -> shiftBrightness(1)
             ControlRow.MUSIC -> toggleMusicFromCenter()
             ControlRow.WIFI -> openSystemToggle(
@@ -1285,7 +1296,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }.isSuccess
-        if (!fallback) showHint("本机没有可用的闹钟应用", HINT_LONG_MS)
+        if (fallback) return
+        // 两个标准入口都打不开：说明这台机器确实没有闹钟应用，把格子标灰，别让人反复按
+        _ui.update { it.copy(alarmAvailable = false) }
+        showHint("本机没有可用的闹钟应用", HINT_LONG_MS)
     }
 
     /** 跳系统面板的三个开关共用一套说辞：先提示为什么不能在这里改，再打开面板 */
@@ -1317,6 +1331,23 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val raw = DeviceStatus.mediaVolume(getApplication())
         val max = DeviceStatus.mediaVolumeMax(getApplication()).coerceAtLeast(1)
         return ((raw * VOLUME_STEPS + max / 2) / max).coerceIn(0, VOLUME_STEPS)
+    }
+
+    /** 音量加一档（0~5 循环），控制中心 OK 用。0 档即静音 */
+    private fun stepVolumeCycle() {
+        val context = getApplication<Application>()
+        val current = volumeSteps()
+        val next = (current + 1) % (VOLUME_STEPS + 1)
+        val max = DeviceStatus.mediaVolumeMax(context).coerceAtLeast(1)
+        DeviceStatus.setMediaVolume(context, (next * max + VOLUME_STEPS / 2) / VOLUME_STEPS)
+        _ui.update {
+            it.copy(
+                volumeLevel = next,
+                volumeMax = VOLUME_STEPS,
+                volumeMuted = DeviceStatus.isMediaMuted(context)
+            )
+        }
+        showHint(if (next == 0) "音量 0（静音）" else "音量 $next/$VOLUME_STEPS")
     }
 
     private fun toggleVolumeMute() {
@@ -1581,9 +1612,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     private fun openProjectPage() {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_GITHUB_URL))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val pm = getApplication<Application>().packageManager
-        val opened = intent.resolveActivity(pm) != null &&
-            runCatching { getApplication<Application>().startActivity(intent) }.isSuccess
+        // 不能先 resolveActivity 再启动：Android 11+ 包可见性会让它返回 null，
+        // 把「有浏览器」误判成没有（同 openGalleryInSystem 的旧坑）
+        val opened = runCatching { getApplication<Application>().startActivity(intent) }.isSuccess
         if (!opened) showHint("没有可用的浏览器，打不开项目主页", HINT_LONG_MS)
     }
 
@@ -2585,9 +2616,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "image/*")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        val pm = getApplication<Application>().packageManager
-        val opened = intent.resolveActivity(pm) != null &&
-            runCatching { getApplication<Application>().startActivity(intent) }.isSuccess
+        // 直接启动、失败再提示。旧写法先 resolveActivity：Android 11+ 包可见性下它可能是 null，
+        // 于是「明明打开了系统图库」却被判成失败，screen 不退回列表——用户返回时仍停在看图页
+        val opened = runCatching { getApplication<Application>().startActivity(intent) }.isSuccess
         if (opened) {
             // 已经把图交给系统了，App 内的看图页就别再挂在栈上——
             // 否则从系统图库返回，会先看到 App 自己那个看图界面，要按两次才回到列表（窗口叠加感）。
@@ -2785,9 +2816,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val app = MORE_APPS.getOrNull(index) ?: return
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(app.url))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val pm = getApplication<Application>().packageManager
-        val opened = intent.resolveActivity(pm) != null &&
-            runCatching { getApplication<Application>().startActivity(intent) }.isSuccess
+        val opened = runCatching { getApplication<Application>().startActivity(intent) }.isSuccess
         if (!opened) {
             showHint("没有可用的浏览器，打不开「${app.name}」", HINT_LONG_MS)
             return
@@ -2824,6 +2853,14 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- 壁纸 ----
+
+    /** 壁纸显示开关（v1.3.3）：关掉后主页按纯色渲染，已选的图留着不删 */
+    private fun toggleWallpaperEnabled() {
+        val next = !_ui.value.wallpaperEnabled
+        settingsPrefs.edit().putBoolean(KEY_WALLPAPER_ENABLED, next).apply()
+        _ui.update { it.copy(wallpaperEnabled = next) }
+        showHint(if (next) "壁纸已开启" else "壁纸已关闭")
+    }
 
     /** 让 Activity 拉起系统图片选择器；选中的 Uri 由 [onWallpaperPicked] 回填 */
     private fun requestWallpaperPicker() {
@@ -3448,11 +3485,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------- 设置：显示
 
     private fun shiftBrightness(step: Int) {
-        if (_ui.value.powerSaving) {
-            showHint("省电模式锁定 1 档亮度")
-            return
-        }
-        val next = (_ui.value.brightness + step).coerceIn(BRIGHTNESS_MIN, BRIGHTNESS_MAX)
+        // v1.3.3：循环换档（1→2→3→4→5→1），并且不再被省电模式锁死——
+        // 省电已改为跳系统，本应用不替系统做决定
+        val range = BRIGHTNESS_MAX - BRIGHTNESS_MIN + 1
+        val next = BRIGHTNESS_MIN + wrap((_ui.value.brightness - BRIGHTNESS_MIN) + step, range)
         if (next == _ui.value.brightness) return
         settingsPrefs.edit().putInt(KEY_BRIGHTNESS, next).apply()
         _ui.update { it.copy(brightness = next) }
@@ -3517,11 +3553,16 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------------------------------------------------------------- 设置：电池
 
+    /** 省电模式：不再由本应用模拟，直接打开系统的省电设置页 */
     private fun togglePowerSaving() {
-        val next = !_ui.value.powerSaving
-        settingsPrefs.edit().putBoolean(KEY_POWER_SAVE, next).apply()
-        _ui.update { it.copy(powerSaving = next) }
-        showHint(if (next) "已开启省电模式" else "已关闭省电模式")
+        val context = getApplication<Application>()
+        val opened = runCatching {
+            context.startActivity(
+                android.content.Intent(android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+        if (!opened) showHint("本机没有省电设置页", HINT_LONG_MS)
     }
 
     // ---------------------------------------------------------------- 文件管理（v1.2.0）
@@ -3700,8 +3741,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        val opened = intent.resolveActivity(app.packageManager) != null &&
-            runCatching { app.startActivity(intent) }.isSuccess
+        val opened = runCatching { app.startActivity(intent) }.isSuccess
         if (!opened) {
             showHint("打不开：本机没有能处理 ${fileExtension(entry.name)} 的应用", HINT_LONG_MS)
         }
@@ -4030,6 +4070,18 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         if (isTextEntryScreen(state.screen)) {
             // 先把拼音缓冲落进正文再退，已输入的字一个都不丢
             commitPendingInput()
+            back()
+            return
+        }
+
+        // 设置子页（v1.3.3）：红键退一级。以前这里没处理，会掉到 else 的 goHome() 直接回待机，
+        // 用户紧接着再按红键就锁屏了——「在常用联系人界面点红键直接锁屏」就是这么来的
+        if (state.screen == Screen.SETTINGS_SOUND || state.screen == Screen.SETTINGS_PROFILE ||
+            state.screen == Screen.SETTINGS_DISPLAY || state.screen == Screen.SETTINGS_NETWORK ||
+            state.screen == Screen.SETTINGS_BATTERY || state.screen == Screen.SETTINGS_TTS ||
+            state.screen == Screen.SETTINGS_ACCESSIBILITY || state.screen == Screen.SETTINGS_CHANGELOG ||
+            state.screen == Screen.SETTINGS_QUICK || state.screen == Screen.SETTINGS_QUICK_PICK
+        ) {
             back()
             return
         }
@@ -4778,6 +4830,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val brightness: Int,
         val timeoutIndex: Int,
         val powerSaving: Boolean,
+        val wallpaperEnabled: Boolean,
         val ringtoneCall: Int,
         val ringtoneSms: Int,
         val sentMessageCount: Int,
@@ -4795,6 +4848,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         const val KEY_BRIGHTNESS = "brightness"
         const val KEY_TIMEOUT = "screen_timeout"
         const val KEY_POWER_SAVE = "power_saving"
+        const val KEY_WALLPAPER_ENABLED = "wallpaper_enabled"
         const val KEY_RING_CALL = "ringtone_call"
         const val KEY_RING_SMS = "ringtone_sms"
         const val KEY_SENT_COUNT = "sent_message_count"

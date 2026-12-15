@@ -20,8 +20,8 @@ object PinnedApps {
     private const val KEY = "packages"
     private const val SEPARATOR = "\n"
 
-    /** 常用区最多 6 个：再多一屏放不下，也就失去了「一眼看到」的意义 */
-    const val MAX = 6
+    /** 常用区最多 9 个（v1.3.3：3×3 格子，一屏正好放满） */
+    const val MAX = 9
 
     private const val SEEDED = "defaults_seeded"
 

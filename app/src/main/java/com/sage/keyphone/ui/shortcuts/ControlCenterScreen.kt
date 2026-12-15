@@ -134,6 +134,7 @@ private fun ControlCell(
 /** 这一格在当前机器上是否可用（没有闪光灯时手电筒置灰，表示「看到了但用不了」） */
 private fun available(ui: UiState, index: Int): Boolean = when (index) {
     ControlRow.TORCH -> ui.torchAvailable
+    ControlRow.ALARM -> ui.alarmAvailable
     else -> true
 }
 
@@ -168,6 +169,7 @@ private fun valueOf(ui: UiState, index: Int): String = when (index) {
         else -> "关"
     }
     ControlRow.FONT -> ui.uiScale.label
-    // 读系统闹钟要权限，这里不假装显示时间，只做入口
-    else -> "查看"
+    // 读系统闹钟要权限，这里不假装显示时间，只做入口；
+    // 精简 ROM 没有任何闹钟应用时置灰写「无应用」，别让用户按了以为坏了
+    else -> if (ui.alarmAvailable) "查看" else "无应用"
 }

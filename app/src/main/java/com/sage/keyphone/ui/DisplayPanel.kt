@@ -280,7 +280,8 @@ private fun StandbyContent(clock: ClockInfo, ui: UiState) {
     // 并且**不再盖半透明遮罩**——遮罩会把整张图压暗，看起来像隔了层灰玻璃。
     val context = androidx.compose.ui.platform.LocalContext.current
     val darkImage = remember(ui.wallpaperUri) { mutableStateOf(true) }
-    val hasWallpaper = ui.wallpaperUri.isNotEmpty()
+    // 壁纸显示开关关闭时按「无壁纸」处理，已选的图不删
+    val hasWallpaper = ui.wallpaperUri.isNotEmpty() && ui.wallpaperEnabled
     // 三种情况分开：没壁纸（浅色屏底 → 墨色）、浅色壁纸（黑字）、深色壁纸（白字）。
     // 之前没壁纸时也写白字，在浅色屏底上几乎看不见，这是「半黑半白」的另一个来源。
     val textColor = when {
@@ -818,12 +819,14 @@ private fun PinGrid(ui: UiState) {
         MessageBlock(title = "还没有常用应用", detail = "在全部页选中应用，按左软键「置顶」")
         return
     }
-    val rows = (items.size + 1) / 2
+    // v1.3.3：3 列 × 3 行（最多 9 个）。行数**固定 3 行**：
+    // 按实际数量算的话，置顶只有 3 个时那一行会占满整屏，格子被拉成长条
+    val rows = 3
     Column(Modifier.fillMaxSize()) {
         for (r in 0 until rows) {
             Row(Modifier.fillMaxWidth().weight(1f)) {
-                for (c in 0 until 2) {
-                    val index = r * 2 + c
+                for (c in 0 until 3) {
+                    val index = r * 3 + c
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -859,7 +862,7 @@ private fun PinCell(app: AppInfo, selected: Boolean) {
         Spacer(Modifier.height(6.dp))
         ScrollingText(
             text = app.label,
-            size = lcdSp(13f),
+            size = lcdSp(11f),
             color = if (selected) ScreenLight else ScreenInk,
             weight = FontWeight.Bold
         )

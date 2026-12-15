@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -19,6 +20,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.sage.keyphone.ui.theme.lcdSp
 import com.sage.keyphone.logic.UiState
+import com.sage.keyphone.util.Lunar
 import com.sage.keyphone.ui.Mono
 import com.sage.keyphone.ui.theme.ScreenDim
 import com.sage.keyphone.ui.theme.ScreenInk
@@ -47,16 +49,27 @@ fun CalendarScreen(ui: UiState) {
     val cells = ArrayList<Int>(42)
     repeat(offset) { cells.add(0) }
     for (day in 1..dayCount) cells.add(day)
-    while (cells.size % 7 != 0) cells.add(0)
+    // 固定补到 42 格（6 行）：不留空时每月行数不一样，左右翻月格子高度会跟着跳
+    while (cells.size < 42) cells.add(0)
 
     val isThisMonth = today.get(Calendar.YEAR) == year && today.get(Calendar.MONTH) + 1 == month
     val todayDay = today.get(Calendar.DAY_OF_MONTH)
+    val todayYear = today.get(Calendar.YEAR)
+    val todayMonth = today.get(Calendar.MONTH) + 1
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Mono("${year}年${month}月", lcdSp(12f), ScreenInk, FontWeight.Bold)
             Spacer(Modifier.weight(1f))
-            Mono("上下:年  左右:月", lcdSp(8f), ScreenDim)
+            // 今天对应的农历，月份单独写清楚——之前只写「农历 冬月初六」，
+            // 小字又偏淡，用户反馈「农历没有体现几月份」
+            Mono(
+                "农历${Lunar.monthName(todayYear, todayMonth, todayDay)}" +
+                    " ${Lunar.dayName(todayYear, todayMonth, todayDay)}",
+                lcdSp(9.5f),
+                ScreenInk,
+                FontWeight.Bold
+            )
         }
         Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth()) {
@@ -81,22 +94,29 @@ fun CalendarScreen(ui: UiState) {
                     ) {
                         if (day > 0) {
                             val isToday = isThisMonth && day == todayDay
-                            if (isToday) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .background(ScreenInk, CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Mono(day.toString(), lcdSp(9f), ScreenLight, FontWeight.Bold)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (isToday) {
+                                    // 圆圈尺寸跟着文字走，不再写死 24dp——否则界面缩放调大后数字会顶出圆圈
+                                    Box(
+                                        modifier = Modifier
+                                            .background(ScreenInk, CircleShape)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Mono(day.toString(), lcdSp(9f), ScreenLight, FontWeight.Bold)
+                                    }
+                                } else {
+                                    Mono(day.toString(), lcdSp(10f), ScreenInk)
                                 }
-                            } else {
-                                Mono(day.toString(), lcdSp(10f), ScreenInk)
+                                // 农历小字：初一显示月名，其余显示日名；界面缩放调大时仍留得出这一行
+                                Mono(Lunar.cellLabel(year, month, day), lcdSp(7f), ScreenDim)
                             }
                         }
                     }
                 }
             }
         }
+        Spacer(Modifier.height(2.dp))
+        Mono("左右:换月  上下:换年  OK:回今天", lcdSp(8f), ScreenDim)
     }
 }

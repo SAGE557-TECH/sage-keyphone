@@ -47,7 +47,8 @@ fun BatterySettingsScreen(ui: UiState) {
             when (index) {
                 0 -> ValueRow(
                     title = "省电模式",
-                    value = if (ui.powerSaving) "开·锁1档" else "关",
+                    // v1.3.3：省电交给系统，这里只是入口
+                    value = "OK 去系统设置",
                     selected = ui.batteryIndex == 0,
                     modifier = slot
                 )

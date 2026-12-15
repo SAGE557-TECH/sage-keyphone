@@ -364,7 +364,7 @@ const val BRIGHTNESS_MAX: Int = 5
  * 系统音频流自己有 15 格、100 格等不同上限，直接显示「100/100」既看不懂也没法一格格调，
  * 这里把真实音量折成 10 格，按键每按一下正好一格。
  */
-const val VOLUME_STEPS: Int = 10
+const val VOLUME_STEPS: Int = 5
 
 /**
  * 各设置子页与存储页的行数。按键路由与界面渲染共用同一组常量，
@@ -372,7 +372,7 @@ const val VOLUME_STEPS: Int = 10
  */
 const val SOUND_ROW_COUNT: Int = 4
 const val PROFILE_ROW_COUNT: Int = 4
-const val DISPLAY_ROW_COUNT: Int = 4
+const val DISPLAY_ROW_COUNT: Int = 5
 const val NETWORK_ROW_COUNT: Int = 6
 const val BATTERY_ROW_COUNT: Int = 2
 const val STORAGE_ROW_COUNT: Int = 7
@@ -459,6 +459,10 @@ data class UiState(
     val displayIndex: Int = 0,
     /** 主页壁纸 Uri 字符串；空串表示用默认纯色背景 */
     val wallpaperUri: String = "",
+    /** 主页是否显示壁纸（v1.3.3）：关闭后即使选过图也按无壁纸渲染 */
+    val wallpaperEnabled: Boolean = true,
+    /** 本机有没有可用的系统闹钟应用（控制中心闹钟格据此置灰） */
+    val alarmAvailable: Boolean = true,
     /** 需要 Activity 拉起壁纸选择器（GetContent）时自增 */
     val wallpaperPickerTick: Int = 0,
 
@@ -951,7 +955,8 @@ data class UiState(
 
     /** 省电模式会强制压到最暗档，界面与遮罩都要读这个值 */
     val effectiveBrightness: Int
-        get() = if (powerSaving) BRIGHTNESS_MIN else brightness
+        // v1.3.3：省电模式已改为跳系统，不再由本应用锁 1 档亮度
+        get() = brightness
 
     /** 振动开关的实际状态：省电模式下强制关闭，设置项呈灰不可改 */
     val effectiveVibrate: Boolean

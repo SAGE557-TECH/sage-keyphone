@@ -145,7 +145,7 @@ object SystemIntents {
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "video/*")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        if (intent.resolveActivity(context.packageManager) == null) return VideoOpenResult.NO_PLAYER
+        // 不先 resolveActivity：Android 11+ 包可见性下它可能是 null，会把「有播放器」误判成没有
         return try {
             context.startActivity(intent)
             VideoOpenResult.OPENED
