@@ -414,7 +414,12 @@ private fun DigitKey(
         faceColor = KeyFace,
         onPress = { sound.keyFeedback(key, ui.soundEnabled, ui.vibrateEnabled) },
         onTap = { viewModel.onDigit(key) },
-        onLong = if (key == '0') ({ viewModel.onLongZero() }) else null
+        // v1.3.4：数字 1~9 长按在桌面删对应格子；0 仍是原来的长按动作
+        onLong = when {
+            key == '0' -> ({ viewModel.onLongZero() })
+            key in '1'..'9' -> ({ viewModel.onDigitLong(key.toString()) })
+            else -> null
+        }
     ) {
         // v1.2.0 键面排法：左边大数字、右边 T9 字母。
         // 之前数字在上、字母在下，两行挤在方形键面里，数字只能写小；

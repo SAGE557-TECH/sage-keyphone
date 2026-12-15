@@ -33,8 +33,8 @@ android {
         applicationId = "com.sage.keyphone"
         minSdk = 24
         targetSdk = 34
-        versionCode = 133
-        versionName = "1.3.3"
+        versionCode = 134
+        versionName = "1.3.4"
         // 只保留中英文资源，减小体积
         resourceConfigurations += listOf("zh", "en")
     }

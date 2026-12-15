@@ -26,6 +26,19 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.3.4",
+            date = "2026-12-15",
+            summary = "桌面替代后台 · 微信扫一扫/付款码直达",
+            highlights = listOf(
+                "控制中心闹钟按手机品牌找对应时钟应用",
+                "待机左软键从「后台」改成「桌面」",
+                "桌面 3×3 九格默认空着，数字键 1~9 直达",
+                "中键扫一扫、右软键付款码（直接调起微信）",
+                "长按数字键删除对应格子",
+                "设置-显示设置新增常用页布局锁、桌面布局锁"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.3.3",
             date = "2026-12-15",
             summary = "控制中心 5 档可调 · 常用应用 3×3 · 日历加农历",

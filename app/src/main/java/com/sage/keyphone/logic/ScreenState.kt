@@ -33,6 +33,10 @@ enum class Screen {
     SETTINGS_QUICK,
     /** v1.3.2：给某个快捷键挑一个联系人 */
     SETTINGS_QUICK_PICK,
+    /** v1.3.4：桌面（待机左软键）——3×3 九格快捷方式，默认全空 */
+    DESKTOP,
+    /** v1.3.4：给桌面某一格挑内容（微信扫一扫/付款码 或 已安装应用） */
+    DESKTOP_PICK,
     CALL_LOG,
     SETTINGS,
     SETTINGS_SOUND,
@@ -372,7 +376,7 @@ const val VOLUME_STEPS: Int = 5
  */
 const val SOUND_ROW_COUNT: Int = 4
 const val PROFILE_ROW_COUNT: Int = 4
-const val DISPLAY_ROW_COUNT: Int = 5
+const val DISPLAY_ROW_COUNT: Int = 7
 const val NETWORK_ROW_COUNT: Int = 6
 const val BATTERY_ROW_COUNT: Int = 2
 const val STORAGE_ROW_COUNT: Int = 7
@@ -463,6 +467,17 @@ data class UiState(
     val wallpaperEnabled: Boolean = true,
     /** 本机有没有可用的系统闹钟应用（控制中心闹钟格据此置灰） */
     val alarmAvailable: Boolean = true,
+    /** 桌面九格（固定 9 个，空位 null） */
+    val desktopSlots: List<com.sage.keyphone.util.DesktopSlot?> = List(9) { null },
+    /** 桌面光标 0~8 */
+    val desktopIndex: Int = 0,
+    /** 正在给哪一格挑内容 */
+    val desktopPickSlot: Int = 0,
+    /** 挑内容列表的光标 */
+    val desktopPickIndex: Int = 0,
+    /** 布局锁定（v1.3.4）：锁上后我的应用不能置顶/取消、桌面不能删/加 */
+    val appListLocked: Boolean = false,
+    val desktopLocked: Boolean = false,
     /** 需要 Activity 拉起壁纸选择器（GetContent）时自增 */
     val wallpaperPickerTick: Int = 0,
 
@@ -864,6 +879,16 @@ data class UiState(
     val pinnedAppList: List<AppInfo>
         get() = pinnedPackages.mapNotNull { pkg -> appList.firstOrNull { it.packageName == pkg } }
 
+    /** 桌面挑内容页的候选：微信两个功能在最前，后面是已安装应用 */
+    val desktopPickCandidates: List<com.sage.keyphone.util.DesktopSlot>
+        get() = buildList {
+            add(com.sage.keyphone.util.DesktopSlot(com.sage.keyphone.util.DesktopSlot.KIND_WX_SCAN, "", "扫一扫"))
+            add(com.sage.keyphone.util.DesktopSlot(com.sage.keyphone.util.DesktopSlot.KIND_WX_PAY, "", "付款码"))
+            appList.forEach {
+                add(com.sage.keyphone.util.DesktopSlot(com.sage.keyphone.util.DesktopSlot.KIND_APP, it.packageName, it.label))
+            }
+        }
+
     /** 待机确认条要显示的联系人；为空表示不显示 */
     val quickConfirmContact: com.sage.keyphone.util.QuickContact?
         get() = quickContacts.firstOrNull { it.slot == quickConfirmSlot }
@@ -981,8 +1006,8 @@ data class UiState(
      */
     val leftSoftLabel: String
         get() = when (screen) {
-            // 待机：左后台（最近任务）、中菜单、右通讯录
-            Screen.STANDBY -> "后台"
+            // v1.3.4：待机左软键从「后台」改成「桌面」（后台没多大用处）
+            Screen.STANDBY -> "桌面"
             // 控制中心：左边这一格给设置，从面板一步就能去改铃声、亮度、字体
             Screen.CONTROL_CENTER -> "设置"
             // 主菜单左软键切换大图标 / 列表视图，这一格是本版新增的独立动作
@@ -1031,6 +1056,8 @@ data class UiState(
             Screen.CAMERA -> if (cameraVideoMode) "拍照模式" else "录像模式"
             // 看图页：左软键留空——中键已经是「系统看图」，两个软键同名会像有两个入口
             Screen.GALLERY_VIEW -> " "
+            // 桌面：左软键返回
+            Screen.DESKTOP, Screen.DESKTOP_PICK -> "返回"
             else -> " "
         }
 
@@ -1046,6 +1073,8 @@ data class UiState(
             Screen.MUSIC_LIST -> if (musicQuery.isEmpty()) "返回" else "退格"
             // 待机时右软键是通讯录入口，这是本阶段新增的快捷方式
             Screen.STANDBY -> "通讯录"
+            // 桌面右软键固定付款码
+            Screen.DESKTOP -> "付款码"
             else -> "返回"
         }
 
@@ -1099,6 +1128,9 @@ data class UiState(
             Screen.CONTROL_CENTER -> "切换"
             // 看图页中键 = 交给系统图库看大图；单位换算、短信详情没有确认动作
             Screen.GALLERY_VIEW -> "系统看图"
+            // 桌面中键固定扫一扫（数字键负责打开各格）；挑内容页中键放进来
+            Screen.DESKTOP -> "扫一扫"
+            Screen.DESKTOP_PICK -> "放这里"
             Screen.UNIT_CONVERTER, Screen.SMS_DETAIL -> " "
             // 显示设置只有最后一行（选择壁纸）的 OK 有动作，标签跟着这一行走
             Screen.SETTINGS_DISPLAY -> if (displayIndex == 3) "选图" else " "

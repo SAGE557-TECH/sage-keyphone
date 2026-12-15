@@ -162,6 +162,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     timeoutIndex = settingsPrefs.getInt(KEY_TIMEOUT, 1),
                     powerSaving = false,
                     wallpaperEnabled = settingsPrefs.getBoolean(KEY_WALLPAPER_ENABLED, true),
+                    appListLocked = settingsPrefs.getBoolean(KEY_APP_LIST_LOCKED, false),
+                    desktopLocked = settingsPrefs.getBoolean(KEY_DESKTOP_LOCKED, false),
                     ringtoneCall = settingsPrefs.getInt(KEY_RING_CALL, 0),
                     ringtoneSms = settingsPrefs.getInt(KEY_RING_SMS, 1),
                     sentMessageCount = settingsPrefs.getInt(KEY_SENT_COUNT, 0),
@@ -184,6 +186,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     timeoutIndex = loaded.timeoutIndex.coerceIn(0, SCREEN_TIMEOUT_LABELS.size - 1),
                     powerSaving = loaded.powerSaving,
                     wallpaperEnabled = loaded.wallpaperEnabled,
+                    appListLocked = loaded.appListLocked,
+                    desktopLocked = loaded.desktopLocked,
                     ringtoneCall = loaded.ringtoneCall.coerceIn(0, RINGTONE_NAMES.size - 1),
                     ringtoneSms = loaded.ringtoneSms.coerceIn(0, RINGTONE_NAMES.size - 1),
                     sentMessageCount = loaded.sentMessageCount,
@@ -304,6 +308,11 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.APP_LIST -> if (digit.isDigit()) appendAppQuery(digit)
             Screen.SETTINGS_QUICK_PICK -> if (digit.isDigit()) {
                 _ui.update { it.copy(quickQuery = it.quickQuery + digit, contactIndex = 0) }
+            }
+            // 桌面：数字 1~9 对应九格，有内容就打开，空位就进去添加
+            Screen.DESKTOP -> if (digit.isDigit()) {
+                val idx = digit.digitToInt() - 1
+                if (idx in 0 until com.sage.keyphone.util.DesktopStore.SIZE) openOrAddDesktopSlot(idx)
             }
             Screen.MUSIC_LIST -> if (digit.isDigit()) appendMusicQuery(digit)
             Screen.NOTE_EDIT -> typeText(digit)
@@ -594,6 +603,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SETTINGS_TTS -> moveTts(step)
             Screen.FILE_MANAGER -> if (!moveFileMenu(step)) moveFile(step)
             Screen.APP_MORE -> moveMoreApp(step)
+            // 桌面：3×3 九格四向移动（环绕）
+            Screen.DESKTOP -> moveDesktop(dx = 0, dy = step)
+            Screen.DESKTOP_PICK -> _ui.update {
+                val size = it.desktopPickCandidates.size
+                if (size == 0) it else it.copy(desktopPickIndex = wrap(it.desktopPickIndex + step, size))
+            }
             // 常用联系人：九个位置等分一屏，直接环绕走
             Screen.SETTINGS_QUICK -> _ui.update {
                 it.copy(quickSettingIndex = wrap(it.quickSettingIndex + step, com.sage.keyphone.util.QuickContacts.SLOTS))
@@ -647,6 +662,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             // 「我的应用」左右方向键：常用页 ⇄ 全部页
             Screen.APP_LIST -> moveAppHorizontal(step)
+            Screen.DESKTOP -> moveDesktop(dx = step, dy = 0)
             // 文件管理：左右方向键都回上一级目录，比按右软键更符合「层层往外退」的直觉；
             // 到根了同样退回主菜单，否则这两个键在根目录就是失效的
             Screen.FILE_MANAGER -> if (!fileParent()) {
@@ -737,6 +753,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         when (_ui.value.screen) {
             Screen.STANDBY -> openMenu()
             Screen.CONTROL_CENTER -> activateControlRow()
+            // 桌面中键固定扫一扫；挑内容页把选中的放进格子
+            Screen.DESKTOP -> openWeChatScan()
+            Screen.DESKTOP_PICK -> assignDesktopSlot()
             Screen.MENU -> enterMenuItem(_ui.value.menuIndex)
             Screen.SMS_LIST -> openSmsDetail()
             // 详情页只有「回复」，中键没有动作，留空不装作能做别的事
@@ -783,6 +802,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SETTINGS_DISPLAY -> when (_ui.value.displayIndex) {
                 3 -> toggleWallpaperEnabled()
                 4 -> requestWallpaperPicker()
+                5 -> toggleAppListLocked()
+                6 -> toggleDesktopLocked()
                 else -> Unit
             }
             Screen.TOOLS -> enterTool(_ui.value.toolIndex)
@@ -898,11 +919,11 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     fun onSoftLeft() {
         val state = _ui.value
         when (state.screen) {
-            // v1.3.0：待机左软键改成「后台」。通知栏仍然在，但挪到下方向键——
-            // 「看后台」在老人机上是高频动作（想回到刚才的应用），比看通知更值得占一格软键
-            Screen.STANDBY -> if (!SageAccessibilityService.openRecents()) {
-                showHint("在「设置-无障碍服务」开启后，左软键可打开后台", HINT_LONG_MS)
-            }
+            // v1.3.4：待机左软键从「后台」改成「桌面」——「后台」没多大用处，
+            // 换成 3×3 快捷方式桌面（默认九格全空，用户自己填）
+            Screen.STANDBY -> openDesktop()
+            // 桌面/挑内容页：左软键退回上一级
+            Screen.DESKTOP, Screen.DESKTOP_PICK -> back()
             // 控制中心左软键进设置：在面板上看到「WiFi 关着」「亮度 3 档」，
             // 想深改的时候一个键就到位；返回回到控制中心，不掉回主菜单
             Screen.CONTROL_CENTER -> openSettings(returnTo = Screen.CONTROL_CENTER)
@@ -968,6 +989,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         when (_ui.value.screen) {
             // 待机时右软键直接进通讯录，不用先点菜单
             Screen.STANDBY -> openContacts(fromStandby = true)
+            // 桌面右软键固定付款码；挑内容页右软键回桌面
+            Screen.DESKTOP -> openWeChatPay()
+            Screen.DESKTOP_PICK -> back()
             // 选项菜单展开时，右软键先收菜单，这一次不当返回用
             Screen.CONTACTS -> if (_ui.value.contactMenuOpen) {
                 _ui.update { it.copy(contactMenuOpen = false) }
@@ -1037,6 +1061,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             // 控制中心是从待机拉起来的浮层，返回就是回待机，不进主菜单
             Screen.CONTROL_CENTER -> _ui.update { it.copy(screen = Screen.STANDBY) }
+            // 桌面回待机；挑内容页回桌面
+            Screen.DESKTOP -> _ui.update { it.copy(screen = Screen.STANDBY) }
+            Screen.DESKTOP_PICK -> _ui.update { it.copy(screen = Screen.DESKTOP) }
             Screen.MENU -> _ui.update { it.copy(screen = Screen.STANDBY) }
             Screen.DIAL -> _ui.update { it.copy(screen = Screen.STANDBY, dialNumber = "") }
             // 短信：列表回主菜单，详情回列表并把光标停回刚才那条
@@ -2884,6 +2911,22 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- 壁纸 ----
 
+    /** 常用页布局锁（v1.3.4）：锁上后不能置顶/取消置顶 */
+    private fun toggleAppListLocked() {
+        val next = !_ui.value.appListLocked
+        settingsPrefs.edit().putBoolean(KEY_APP_LIST_LOCKED, next).apply()
+        _ui.update { it.copy(appListLocked = next) }
+        showHint(if (next) "常用页已锁定，不能改置顶" else "常用页已解锁")
+    }
+
+    /** 桌面布局锁（v1.3.4）：锁上后不能删/加格子 */
+    private fun toggleDesktopLocked() {
+        val next = !_ui.value.desktopLocked
+        settingsPrefs.edit().putBoolean(KEY_DESKTOP_LOCKED, next).apply()
+        _ui.update { it.copy(desktopLocked = next) }
+        showHint(if (next) "桌面已锁定，不能删改" else "桌面已解锁")
+    }
+
     /** 壁纸显示开关（v1.3.3）：关掉后主页按纯色渲染，已选的图留着不删 */
     private fun toggleWallpaperEnabled() {
         val next = !_ui.value.wallpaperEnabled
@@ -4206,7 +4249,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     fun onHostResume() {
         // 每次回到前台都重读一次常用联系人：号码可能在系统通讯录里被改过
         _ui.update {
-            it.copy(quickContacts = com.sage.keyphone.util.QuickContacts.load(getApplication()))
+            it.copy(
+                quickContacts = com.sage.keyphone.util.QuickContacts.load(getApplication()),
+                desktopSlots = com.sage.keyphone.util.DesktopStore.load(getApplication())
+            )
         }
         val contactsGranted = ContextCompat.checkSelfPermission(
             getApplication(),
@@ -4658,6 +4704,29 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------------------------------------------------------------- 我的应用（PackageManager）
 
+    /**
+     * 扫描已安装的第三方应用（带 launcher 入口的）。
+     * 「我的应用」和「桌面挑内容」共用：桌面挑内容页第一次打开时 appList 还是空表，
+     * 不先扫一遍就只剩微信两项可选。
+     */
+    private suspend fun scanInstalledApps(): List<AppInfo> = withContext(Dispatchers.IO) {
+        val pm = getApplication<Application>().packageManager
+        val self = getApplication<Application>().packageName
+        pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            .filter { app ->
+                app.packageName != self &&
+                    (app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0) &&
+                    (app.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0) &&
+                    runCatching { pm.getLaunchIntentForPackage(app.packageName) != null }.getOrDefault(false)
+            }
+            .map { app ->
+                val label = runCatching { pm.getApplicationLabel(app).toString() }
+                    .getOrDefault(app.packageName)
+                AppInfo(label, app.packageName, buildAppSearchIndex(label, app.packageName))
+            }
+            .sortedBy { it.label }
+    }
+
     private fun loadInstalledApps() {
         _ui.update {
             it.copy(
@@ -4677,23 +4746,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
-            val apps = withContext(Dispatchers.IO) {
-                val pm = getApplication<Application>().packageManager
-                val self = getApplication<Application>().packageName
-                pm.getInstalledApplications(PackageManager.GET_META_DATA)
-                    .filter { app ->
-                        app.packageName != self &&
-                            (app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0) &&
-                            (app.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0) &&
-                            runCatching { pm.getLaunchIntentForPackage(app.packageName) != null }.getOrDefault(false)
-                    }
-                    .map { app ->
-                        val label = runCatching { pm.getApplicationLabel(app).toString() }
-                            .getOrDefault(app.packageName)
-                        AppInfo(label, app.packageName, buildAppSearchIndex(label, app.packageName))
-                    }
-                    .sortedBy { it.label }
-            }
+            val apps = scanInstalledApps()
             // 置顶表里可能有已经卸掉的应用，用本次扫描结果过滤并回写，
             // 避免常用区留一个点不开的空位
             val installed = apps.mapTo(HashSet()) { it.packageName }
@@ -4723,6 +4776,122 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { state ->
             state.copy(appQuery = state.appQuery + digit, appIndex = 0, appView = APP_VIEW_ALL)
         }
+    }
+
+    // ---------------------------------------------------------------- 桌面（v1.3.4）
+
+    /** 待机左软键：打开桌面 */
+    private fun openDesktop() {
+        _ui.update {
+            it.copy(
+                screen = Screen.DESKTOP,
+                desktopIndex = it.desktopIndex.coerceIn(0, com.sage.keyphone.util.DesktopStore.SIZE - 1)
+            )
+        }
+    }
+
+    /** 桌面光标 3×3 四向移动（环绕） */
+    private fun moveDesktop(dx: Int, dy: Int) {
+        _ui.update {
+            val n = com.sage.keyphone.util.DesktopStore.SIZE
+            val cols = 3
+            val row = it.desktopIndex / cols
+            val col = it.desktopIndex % cols
+            val next = if (dx != 0) {
+                row * cols + wrap(col + dx, cols)
+            } else {
+                wrap(row + dy, (n + cols - 1) / cols) * cols + col
+            }
+            it.copy(desktopIndex = next.coerceIn(0, n - 1))
+        }
+    }
+
+    /**
+     * 数字键 1~9：有内容 → 启动；空位 → 进挑内容页（锁定时不加）。
+     * 桌面数字键就是九格的直达键，不再需要先移动光标。
+     */
+    private fun openOrAddDesktopSlot(index: Int) {
+        val state = _ui.value
+        val slot = state.desktopSlots.getOrNull(index)
+        if (slot == null) {
+            if (state.desktopLocked) {
+                showHint("桌面布局已锁定，先到设置解锁", HINT_LONG_MS)
+                return
+            }
+            _ui.update {
+                it.copy(
+                    screen = Screen.DESKTOP_PICK,
+                    desktopPickSlot = index,
+                    desktopPickIndex = 0
+                )
+            }
+            // 没进过「我的应用」时 appList 还是空表 → 挑内容页只剩微信两项可挑。
+            // 这里补一次扫描（后台加载，不挡界面）
+            if (state.appList.isEmpty()) {
+                viewModelScope.launch {
+                    val apps = scanInstalledApps()
+                    _ui.update { it.copy(appList = apps) }
+                }
+            }
+            return
+        }
+        _ui.update { it.copy(desktopIndex = index) }
+        launchDesktopSlot(slot)
+    }
+
+    private fun launchDesktopSlot(slot: com.sage.keyphone.util.DesktopSlot) {
+        when (slot.kind) {
+            com.sage.keyphone.util.DesktopSlot.KIND_APP ->
+                when (SystemIntents.openApp(getApplication(), slot.value)) {
+                    SystemIntents.AppOpenResult.OPENED -> showHint("已打开 ${slot.label}")
+                    SystemIntents.AppOpenResult.NOT_INSTALLED -> showHint("应用已卸载")
+                    SystemIntents.AppOpenResult.FAILED -> showHint("无法打开该应用")
+                }
+            com.sage.keyphone.util.DesktopSlot.KIND_WX_SCAN -> openWeChatScan()
+            else -> openWeChatPay()
+        }
+    }
+
+    /** 微信扫一扫（中键固定动作）。微信没装或内部 Activity 改名，都提示手动打开 */
+    private fun openWeChatScan() {
+        if (!com.sage.keyphone.util.WeChat.openScan(getApplication())) {
+            showHint("打不开微信扫一扫，请手动打开微信", HINT_LONG_MS)
+        }
+    }
+
+    /** 微信付款码（右软键固定动作） */
+    private fun openWeChatPay() {
+        if (!com.sage.keyphone.util.WeChat.open(getApplication(), com.sage.keyphone.util.WeChat.ACT_PAY)) {
+            showHint("打不开微信付款码，请手动打开微信", HINT_LONG_MS)
+        }
+    }
+
+    /** 挑内容页确认：把选中的候选放进 desktopPickSlot 那一格 */
+    private fun assignDesktopSlot() {
+        val state = _ui.value
+        val candidate = state.desktopPickCandidates.getOrNull(state.desktopPickIndex) ?: return
+        val slots = state.desktopSlots.toMutableList()
+        slots[state.desktopPickSlot.coerceIn(0, slots.lastIndex)] = candidate
+        com.sage.keyphone.util.DesktopStore.save(getApplication(), slots)
+        _ui.update { it.copy(desktopSlots = slots, screen = Screen.DESKTOP) }
+        showHint("第 ${state.desktopPickSlot + 1} 格已放入 ${candidate.label}")
+    }
+
+    /** 数字键长按（v1.3.4）：在桌面删掉对应那一格；锁定时不动 */
+    fun onDigitLong(key: String) {
+        if (_ui.value.screen != Screen.DESKTOP) return
+        val idx = key.firstOrNull()?.digitToIntOrNull()?.minus(1) ?: return
+        if (idx !in 0 until com.sage.keyphone.util.DesktopStore.SIZE) return
+        if (_ui.value.desktopLocked) {
+            showHint("桌面布局已锁定，先到设置解锁", HINT_LONG_MS)
+            return
+        }
+        val slot = _ui.value.desktopSlots.getOrNull(idx) ?: return
+        val slots = _ui.value.desktopSlots.toMutableList()
+        slots[idx] = null
+        com.sage.keyphone.util.DesktopStore.save(getApplication(), slots)
+        _ui.update { it.copy(desktopSlots = slots, desktopIndex = idx) }
+        showHint("已删除第 ${idx + 1} 格：${slot.label}")
     }
 
     /**
@@ -4791,6 +4960,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun togglePin() {
         val state = _ui.value
+        if (state.appListLocked) {
+            showHint("常用页布局已锁定，先到设置解锁", HINT_LONG_MS)
+            return
+        }
         if (state.appView == APP_VIEW_PINNED) {
             // 常用页里取消置顶：直接从这个位置移除，光标夹回范围内
             val app = state.pinnedAppList.getOrNull(state.pinIndex) ?: return
@@ -4907,6 +5080,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val timeoutIndex: Int,
         val powerSaving: Boolean,
         val wallpaperEnabled: Boolean,
+        val appListLocked: Boolean,
+        val desktopLocked: Boolean,
         val ringtoneCall: Int,
         val ringtoneSms: Int,
         val sentMessageCount: Int,
@@ -4925,6 +5100,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         const val KEY_TIMEOUT = "screen_timeout"
         const val KEY_POWER_SAVE = "power_saving"
         const val KEY_WALLPAPER_ENABLED = "wallpaper_enabled"
+        const val KEY_APP_LIST_LOCKED = "app_list_locked"
+        const val KEY_DESKTOP_LOCKED = "desktop_locked"
         const val KEY_RING_CALL = "ringtone_call"
         const val KEY_RING_SMS = "ringtone_sms"
         const val KEY_SENT_COUNT = "sent_message_count"

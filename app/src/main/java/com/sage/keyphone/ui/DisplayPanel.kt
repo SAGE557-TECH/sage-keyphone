@@ -93,6 +93,8 @@ import com.sage.keyphone.ui.media.VideoListScreen
 import com.sage.keyphone.ui.media.VideoPlayerScreen
 import com.sage.keyphone.ui.tools.CalculatorScreen
 import com.sage.keyphone.ui.tools.CalendarScreen
+import com.sage.keyphone.ui.tools.DesktopPickScreen
+import com.sage.keyphone.ui.tools.DesktopScreen
 import com.sage.keyphone.ui.tools.NoteEditScreen
 import com.sage.keyphone.ui.about.AboutScreen
 import com.sage.keyphone.ui.settings.AccessibilitySettingsScreen
@@ -221,6 +223,8 @@ private fun ScreenContent(
         Screen.CALL_LOG -> CallLogContent(ui)
         Screen.SETTINGS -> SettingsMenuScreen(ui)
         Screen.SETTINGS_QUICK -> QuickContactsScreen(ui)
+        Screen.DESKTOP -> DesktopScreen(ui)
+        Screen.DESKTOP_PICK -> DesktopPickScreen(ui)
         Screen.SETTINGS_QUICK_PICK -> QuickContactPickScreen(ui)
         Screen.TOOLS -> ToolsMenuScreen(ui)
         Screen.CALCULATOR -> CalculatorScreen(ui)
@@ -875,7 +879,7 @@ private fun PinCell(app: AppInfo, selected: Boolean) {
  * （那是 Binder 调用，几十个应用逐个读会掉帧）。取不到就退回「首字」占位，不留空白。
  */
 @Composable
-private fun AppIcon(packageName: String, label: String, size: Dp) {
+internal fun AppIcon(packageName: String, label: String, size: Dp) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val icon by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
         null,

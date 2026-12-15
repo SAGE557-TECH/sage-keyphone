@@ -59,9 +59,18 @@ fun DisplaySettingsScreen(ui: UiState) {
                     "壁纸显示", if (ui.wallpaperEnabled) "开" else "关",
                     ui.displayIndex == 3, modifier = slot
                 )
-                else -> ValueRow(
+                4 -> ValueRow(
                     "选择壁纸", if (ui.wallpaperUri.isEmpty()) "默认" else "已设置（OK 选图）",
                     ui.displayIndex == 4, modifier = slot
+                )
+                // v1.3.4：两处布局锁——锁上后我的应用不能置顶/取消，桌面不能删/加
+                5 -> ValueRow(
+                    "常用页布局锁", if (ui.appListLocked) "已锁" else "未锁",
+                    ui.displayIndex == 5, modifier = slot
+                )
+                else -> ValueRow(
+                    "桌面布局锁", if (ui.desktopLocked) "已锁" else "未锁",
+                    ui.displayIndex == 6, modifier = slot
                 )
             }
         }
