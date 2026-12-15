@@ -1029,8 +1029,8 @@ data class UiState(
             Screen.VIDEO_PLAYER -> "外部"
             // 相机左软键切换拍照/录像
             Screen.CAMERA -> if (cameraVideoMode) "拍照模式" else "录像模式"
-            // 看图页：左软键把这张图交给系统图库看大图（App 内不再自己缩放）
-            Screen.GALLERY_VIEW -> "系统看图"
+            // 看图页：左软键留空——中键已经是「系统看图」，两个软键同名会像有两个入口
+            Screen.GALLERY_VIEW -> " "
             else -> " "
         }
 

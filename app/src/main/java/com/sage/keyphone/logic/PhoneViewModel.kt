@@ -814,7 +814,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 拨号盘中间软键写着「拨号」，按下去就必须真拨，不能只留个标签
             Screen.DIAL -> onDial()
             // 看图页：中键和触摸图片一样，交给系统图库看大图
-            Screen.GALLERY_VIEW -> openGalleryInSystem()
+            // 看图页左软键已留空（与中键同名）；动作只走中键/点图
+            Screen.GALLERY_VIEW -> Unit
             Screen.WORLD_CLOCK, Screen.UNIT_CONVERTER -> Unit
         }
     }
