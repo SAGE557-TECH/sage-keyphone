@@ -1263,7 +1263,8 @@ internal fun Mono(
     color: Color,
     weight: FontWeight = FontWeight.Normal,
     modifier: Modifier = Modifier,
-    align: TextAlign = TextAlign.Start
+    align: TextAlign = TextAlign.Start,
+    lineHeight: TextUnit = TextUnit.Unspecified
 ) {
     Text(
         text = text,
@@ -1273,6 +1274,7 @@ internal fun Mono(
         fontWeight = weight,
         fontFamily = FontFamily.Monospace,
         textAlign = align,
+        lineHeight = lineHeight,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
     )

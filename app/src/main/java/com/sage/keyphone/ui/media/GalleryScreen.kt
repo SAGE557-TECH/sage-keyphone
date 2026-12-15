@@ -188,18 +188,22 @@ fun GalleryViewScreen(
             )
         }
 
-        // 屏内返回（右下角）：全屏隐藏标题时也能退出去
-        Text(
-            text = "返回",
-            color = Color.White,
-            fontSize = 12.sp,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(8.dp)
-                .background(Color.Black.copy(alpha = 0.55f))
-                .border(1.dp, Color.White.copy(alpha = 0.4f))
-                .clickable { onBack() }
-                .padding(horizontal = 10.dp, vertical = 4.dp)
-        )
+        // 屏内返回（右下角）：**只在标题隐藏时才出现**。
+        // 标题显示时右软键已经是「返回」，屏内再挂一个同名方框是重复入口（用户截图圈过它）。
+        // 标题隐藏后触摸用户需要一条退出路径，这里保留。
+        if (!showTitle) {
+            Text(
+                text = "返回",
+                color = Color.White,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .border(1.dp, Color.White.copy(alpha = 0.4f))
+                    .clickable { onBack() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
     }
 }

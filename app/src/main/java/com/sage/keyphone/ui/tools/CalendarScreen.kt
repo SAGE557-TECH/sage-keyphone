@@ -103,15 +103,20 @@ fun CalendarScreen(ui: UiState) {
                                             .padding(horizontal = 4.dp, vertical = 1.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Mono(day.toString(), lcdSp(8f), ScreenLight, FontWeight.Bold)
+                                        Mono(day.toString(), lcdSp(8f), ScreenLight, FontWeight.Bold, lineHeight = lcdSp(9f))
                                     }
                                 } else {
                                     // 6 行均分后每格很矮，10f + 小字合计约 50px，已顶到 52px 的行高边缘，
                                     // 底部小字被裁成一条边——各降一档才留得出余量
-                                    Mono(day.toString(), lcdSp(9f), ScreenInk)
+                                    Mono(day.toString(), lcdSp(9f), ScreenInk, lineHeight = lcdSp(10f))
                                 }
                                 // 农历小字：初一显示月名，其余显示日名；界面缩放调大时仍留得出这一行
-                                Mono(Lunar.cellLabel(year, month, day), lcdSp(6f), ScreenDim)
+                                Mono(
+                                    text = Lunar.cellLabel(year, month, day),
+                                    size = lcdSp(6f),
+                                    color = ScreenDim,
+                                    lineHeight = lcdSp(7f)
+                                )
                             }
                         }
                     }

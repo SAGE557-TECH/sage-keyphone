@@ -4052,6 +4052,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val state = _ui.value
 
         if (state.screen == Screen.STANDBY) {
+            // 待机上有常用联系人确认条时，红键的含义是「取消」——确认条自己写着「红键取消」，
+            // 不能再先走锁屏分支，否则用户按红键想取消，却弹出「开启无障碍可锁屏」的提示
+            if (state.quickConfirmSlot != 0) {
+                _ui.update { it.copy(quickConfirmSlot = 0) }
+                return
+            }
             // v1.3.0：主页红键从「打开后台」改为「锁屏」——老人的使用习惯是先按红键合上机器
             if (SageAccessibilityService.lockScreen()) return
             showHint("在「设置-无障碍服务」开启后，主页红键可锁屏", HINT_LONG_MS)
