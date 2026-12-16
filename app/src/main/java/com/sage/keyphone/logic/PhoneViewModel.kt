@@ -1390,13 +1390,25 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         // 国产 ROM 包名千奇百怪（还互相抄），品牌表不可能穷举，应用名反而更稳。
         if (launchClockByLabel(context)) return
 
-        // 标准接口 + 品牌包名 + 名字兜底都打不开：这台机器确实没有时钟/闹钟应用（模拟器/精简 ROM）
+        // 标准接口 + 品牌包名 + 名字兜底都打不开。带着诊断信息提示：可见几个应用、认出几个时钟，
+        // 方便用户截图反馈（到底是"时钟不可见"还是"名字不认识"）
+        val (visible, clockPkgs) = clockLabelCandidates(context)
         _ui.update { it.copy(alarmAvailable = false) }
-        showHint("本机没有可用的闹钟应用", HINT_LONG_MS)
+        showHint("没找到闹钟（桌面应用 $visible · 时钟类 ${clockPkgs.size}）", HINT_LONG_MS)
     }
 
-    /** setPackage + MAIN/LAUNCHER：startActivity 不受包可见性限制（getLaunchIntentForPackage 才受限） */
+    /**
+     * 启动某个包的桌面入口：先 getLaunchIntentForPackage（有 MAIN/LAUNCHER 的 <queries> 声明，
+     * 可见包能拿到唯一入口），失败再退 setPackage + MAIN/LAUNCHER（startActivity 不受可见性限制）。
+     */
     private fun launchPackageLauncher(context: Application, pkg: String): Boolean {
+        val byLaunch = runCatching {
+            val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return@runCatching false
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (byLaunch) return true
         val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN)
             .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
             .setPackage(pkg)
@@ -1404,15 +1416,42 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         return runCatching { context.startActivity(launcher) }.isSuccess
     }
 
-    private fun launchClockByLabel(context: Application): Boolean {
+    private fun looksLikeClock(label: String): Boolean {
+        val l = label.lowercase()
+        return l.contains("时钟") || l.contains("時鐘") || l.contains("闹钟") || l.contains("鬧鐘") ||
+            l.contains("clock") || l.contains("alarm") || l == "钟" || l == "鍾"
+    }
+
+    /**
+     * 不再只靠「猜包名」：向系统要**所有桌面可见的入口**（MAIN/LAUNCHER，<queries> 已声明），
+     * 加上 getInstalledApplications，再按应用名筛出时钟类。返回（可见应用数, 时钟类包名列表），
+     * 失败时用于诊断提示。
+     */
+    private fun clockLabelCandidates(context: Application): Pair<Int, List<String>> {
         val pm = context.packageManager
-        val apps = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
-        for (app in apps) {
-            val label = runCatching { pm.getApplicationLabel(app).toString() }.getOrDefault("")
-            val looksClock = label.contains("时钟") || label.contains("闹钟") || label.contains("时钟") ||
-                label.contains("Clock", ignoreCase = true) || label.contains("Alarm", ignoreCase = true)
-            if (looksClock && launchPackageLauncher(context, app.packageName)) return true
+        val labels = LinkedHashMap<String, String>() // pkg -> label（保持顺序）
+        val launchers = runCatching {
+            pm.queryIntentActivities(
+                android.content.Intent(android.content.Intent.ACTION_MAIN)
+                    .addCategory(android.content.Intent.CATEGORY_LAUNCHER), 0
+            )
+        }.getOrDefault(emptyList())
+        for (ri in launchers) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault("")
+            if (pkg !in labels) labels[pkg] = label
         }
+        runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList()).forEach { a ->
+            val label = runCatching { pm.getApplicationLabel(a).toString() }.getOrDefault("")
+            if (a.packageName !in labels) labels[a.packageName] = label
+        }
+        val clock = labels.filter { (pkg, label) -> pkg != context.packageName && looksLikeClock(label) }.map { it.key }
+        return labels.size to clock
+    }
+
+    private fun launchClockByLabel(context: Application): Boolean {
+        val (_, candidates) = clockLabelCandidates(context)
+        for (pkg in candidates) if (launchPackageLauncher(context, pkg)) return true
         return false
     }
 

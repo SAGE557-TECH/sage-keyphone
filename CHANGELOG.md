@@ -1,5 +1,17 @@
 # 更新日志
 
+## [v1.3.6] - 2026-12-16 — 闹钟查找改为系统清单 + 失败诊断
+
+`versionName = 1.3.6`、`versionCode = 136`。
+
+### 修复
+
+- **控制中心闹钟**（OPPO 上仍提示「本机没有可用的闹钟应用」）：
+  - 启动某包入口时改为优先 `getLaunchIntentForPackage`（标准 launcher 入口，`MAIN/LAUNCHER` 的 `<queries>` 已声明），失败再退 `setPackage`。
+  - 不再只靠品牌包名表：`clockLabelCandidates` 向系统要**所有可见桌面入口**（`queryIntentActivities(MAIN/LAUNCHER)` + `getInstalledApplications`），
+    按应用名（时钟/时钟/闹钟/Clock/Alarm）筛时钟类。
+  - 失败提示带诊断：`没找到闹钟（桌面应用 N · 时钟类 M）`，便于真机反馈定位。
+
 ## [v1.3.5] - 2026-12-16 — 应用快捷方式可加到桌面、闹钟补国内品牌、引导换新
 
 `versionName = 1.3.5`、`versionCode = 135`。

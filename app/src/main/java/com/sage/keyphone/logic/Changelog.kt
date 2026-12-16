@@ -26,6 +26,16 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.3.6",
+            date = "2026-12-16",
+            summary = "闹钟查找改为系统清单 + 失败诊断",
+            highlights = listOf(
+                "闹钟启动优先走 getLaunchIntentForPackage（标准入口）",
+                "不再只看品牌包名：向系统要可见应用清单，按名字找时钟类应用",
+                "打不开时提示里带诊断：桌面应用 N 个 · 时钟类 M 个"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.3.5",
             date = "2026-12-16",
             summary = "应用快捷方式可加到桌面 · 闹钟补国内品牌 · 引导换新",
