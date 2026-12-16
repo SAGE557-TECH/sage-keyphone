@@ -978,8 +978,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // v1.3.4：待机左软键从「后台」改成「桌面」——「后台」没多大用处，
             // 换成 3×3 快捷方式桌面（默认九格全空，用户自己填）
             Screen.STANDBY -> openDesktop()
-            // 桌面/挑内容页/快捷方式列表：左软键退回上一级
-            Screen.DESKTOP, Screen.DESKTOP_PICK, Screen.APP_SHORTCUTS -> back()
+            // 桌面 / 挑内容页：左软键退回上一级
+            Screen.DESKTOP, Screen.DESKTOP_PICK -> back()
+            // 应用快捷方式页（v1.3.5）：左软键把选中的快捷方式添加到桌面
+            Screen.APP_SHORTCUTS -> addCurrentAppShortcut()
             // 控制中心左软键进设置：在面板上看到「WiFi 关着」「亮度 3 档」，
             // 想深改的时候一个键就到位；返回回到控制中心，不掉回主菜单
             Screen.CONTROL_CENTER -> openSettings(returnTo = Screen.CONTROL_CENTER)
@@ -1045,9 +1047,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         when (_ui.value.screen) {
             // 待机时右软键直接进通讯录，不用先点菜单
             Screen.STANDBY -> openContacts(fromStandby = true)
-            // 桌面右软键 = 删除光标格；挑内容页右软键回桌面
+            // 桌面右软键 = 删除光标格；挑内容页 / 快捷方式页右软键回桌面
             Screen.DESKTOP -> deleteDesktopSlot()
             Screen.DESKTOP_PICK -> back()
+            Screen.APP_SHORTCUTS -> back()
             Screen.DESKTOP_PICK -> back()
             // 选项菜单展开时，右软键先收菜单，这一次不当返回用
             Screen.CONTACTS -> if (_ui.value.contactMenuOpen) {
@@ -1381,40 +1384,66 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         if (tryAction(android.provider.AlarmClock.ACTION_SET_ALARM)) return
 
         for (pkg in brandClockPackages()) {
-            // 用 setPackage + MAIN/LAUNCHER 拉 launcher 入口；startActivity 不受
-            // 包可见性限制（resolveActivity / getLaunchIntentForPackage 才受限）
-            val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN)
-                .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
-                .setPackage(pkg)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (runCatching { context.startActivity(launcher) }.isSuccess) return
+            if (launchPackageLauncher(context, pkg)) return
         }
+        // v1.3.5：最后按应用名兜底——标签里带「时钟/闹钟/Clock/Alarm」的任意应用都试一次。
+        // 国产 ROM 包名千奇百怪（还互相抄），品牌表不可能穷举，应用名反而更稳。
+        if (launchClockByLabel(context)) return
 
-        // 标准接口 + 品牌包名都打不开：这台机器确实没有时钟/闹钟应用（模拟器/精简 ROM）
+        // 标准接口 + 品牌包名 + 名字兜底都打不开：这台机器确实没有时钟/闹钟应用（模拟器/精简 ROM）
         _ui.update { it.copy(alarmAvailable = false) }
         showHint("本机没有可用的闹钟应用", HINT_LONG_MS)
     }
 
+    /** setPackage + MAIN/LAUNCHER：startActivity 不受包可见性限制（getLaunchIntentForPackage 才受限） */
+    private fun launchPackageLauncher(context: Application, pkg: String): Boolean {
+        val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN)
+            .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            .setPackage(pkg)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(launcher) }.isSuccess
+    }
+
+    private fun launchClockByLabel(context: Application): Boolean {
+        val pm = context.packageManager
+        val apps = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
+        for (app in apps) {
+            val label = runCatching { pm.getApplicationLabel(app).toString() }.getOrDefault("")
+            val looksClock = label.contains("时钟") || label.contains("闹钟") || label.contains("时钟") ||
+                label.contains("Clock", ignoreCase = true) || label.contains("Alarm", ignoreCase = true)
+            if (looksClock && launchPackageLauncher(context, app.packageName)) return true
+        }
+        return false
+    }
+
     /**
-     * 各品牌时钟/闹钟的常见包名。
-     * 同一品牌不同机型/ROM 写法可能不同，所以按「最可能 → 备选」给候选，逐个试到能开为止。
-     * 用 Build.BRAND + MANUFACTURER + DEVICE 三个一起判，避免个别机型 brand 被改写成通用值。
+     * 各品牌时钟/闹钟的常见包名（v1.3.5 扩充国内品牌）。
+     * 同一品牌不同机型/ROM 写法可能不同，所以按「最可能 → 备选」给候选逐个试到能开为止；
+     * 品牌候选之后再兜一遍通用常见包名（不存在的包 startActivity 抛异常，被 runCatching 吃掉）。
      */
     private fun brandClockPackages(): List<String> {
         val id = "${android.os.Build.BRAND} ${android.os.Build.MANUFACTURER} ${android.os.Build.DEVICE}".lowercase()
-        return when {
-            id.contains("vivo") || id.contains("iqoo") ->
-                listOf("com.vivo.clock", "com.android.BBKClock", "com.vivo.alarmclock")
-            id.contains("huawei") || id.contains("honor") ->
-                listOf("com.huawei.clock", "com.honor.clock")
-            id.contains("xiaomi") || id.contains("redmi") || id.contains("poco") ->
-                listOf("com.android.deskclock", "com.miui.clock")
-            id.contains("oppo") || id.contains("oneplus") || id.contains("realme") ->
-                listOf("com.coloros.alarmclock", "com.oplus.alarmclock", "com.oneplus.deskclock")
+        val byBrand: List<String> = when {
+            id.contains("honor") -> listOf("com.honor.clock", "com.huawei.clock")
+            id.contains("huawei") -> listOf("com.huawei.clock", "com.huawei.systemmanager.clock")
+            id.contains("vivo") || id.contains("iqoo") -> listOf("com.vivo.clock", "com.vivo.alarmclock", "com.android.BBKClock")
+            id.contains("oppo") || id.contains("oneplus") || id.contains("realme") || id.contains("oplus") ->
+                listOf("com.oplus.alarmclock", "com.coloros.alarmclock", "com.oneplus.deskclock")
+            id.contains("xiaomi") || id.contains("redmi") || id.contains("poco") -> listOf("com.android.deskclock", "com.miui.clock")
+            id.contains("meizu") -> listOf("com.meizu.clock", "com.meizu.flyme.clock")
             id.contains("samsung") -> listOf("com.sec.android.app.clockpackage")
-            id.contains("meizu") -> listOf("com.meizu.clock")
-            else -> listOf("com.android.deskclock")
+            id.contains("motorola") || id.contains("moto") || id.contains("lenovo") || id.contains("zuk") ->
+                listOf("com.motorola.clock", "com.lenovo.clock")
+            id.contains("zte") || id.contains("nubia") || id.contains("redmagic") -> listOf("cn.nubia.clock", "com.zte.clock")
+            id.contains("smartisan") || id.contains("hammer") -> listOf("com.smartisanos.clock", "com.smartisan.clock")
+            id.contains("coolpad") -> listOf("com.coolpad.clock")
+            id.contains("transsion") || id.contains("tecno") || id.contains("infinix") || id.contains("itel") ->
+                listOf("com.transsion.clock")
+            id.contains("gionee") -> listOf("com.gionee.clock")
+            id.contains("blackshark") -> listOf("com.blackshark.clock")
+            else -> emptyList()
         }
+        return byBrand + COMMON_CLOCK_PACKAGES.filter { it !in byBrand }
     }
 
     /** 跳系统面板的三个开关共用一套说辞：先提示为什么不能在这里改，再打开面板 */
@@ -4918,6 +4947,28 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     /**
+     * 应用快捷方式页（v1.3.5）：把光标所在的应用快捷方式放进桌面第一个空格。
+     * 放完留在列表里（用户可能一次要加好几个），提示落在第几格。
+     */
+    private fun addCurrentAppShortcut() {
+        val state = _ui.value
+        val item = state.appShortcuts.getOrNull(state.appShortcutIndex) ?: return
+        if (state.desktopLocked) {
+            showHint("桌面布局已锁定，先到设置解锁", HINT_LONG_MS)
+            return
+        }
+        val result = com.sage.keyphone.util.ShortcutKit.addAppShortcut(getApplication(), item)
+        when {
+            result > 0 -> {
+                onDesktopStoreChanged()
+                showHint("已把「${item.label}」添加到桌面第 $result 格")
+            }
+            result == 0 -> showHint("「${item.label}」已经在桌面上了")
+            else -> showHint("桌面 9 格已满，先删掉一格再加", HINT_LONG_MS)
+        }
+    }
+
+    /**
      * 长按桌面上的应用图标：弹出该应用自己声明的快捷方式（dynamic + manifest）。
      * 微信下就是「扫一扫 / 收付款 / 我的二维码」——OPPO 等其他桌面长按图标显示收款码
      * 走的就是这套 LauncherApps.getShortcuts。没有快捷方式的应用直接提示。
@@ -5229,6 +5280,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         const val KEY_POWER_SAVE = "power_saving"
         const val KEY_WALLPAPER_ENABLED = "wallpaper_enabled"
         const val KEY_APP_LIST_LOCKED = "app_list_locked"
+        /** 不存在的包 startActivity 会抛、被 runCatching 吃掉，所以可以放心全试 */
+        private val COMMON_CLOCK_PACKAGES = listOf(
+            "com.android.deskclock", "com.huawei.clock", "com.vivo.clock",
+            "com.oplus.alarmclock", "com.coloros.alarmclock", "com.sec.android.app.clockpackage",
+            "com.oneplus.deskclock", "com.miui.clock"
+        )
         const val KEY_DESKTOP_LOCKED = "desktop_locked"
         const val KEY_RING_CALL = "ringtone_call"
         const val KEY_RING_SMS = "ringtone_sms"

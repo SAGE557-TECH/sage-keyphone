@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -36,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +87,8 @@ fun FullScreenPermissionGuide(
             .background(GuideBackground)
             .systemBarsPadding()
     ) {
+        // v1.3.5：顶部步骤条（欢迎页不显示）——老人走一步知道「到第几下了」
+        GuideStepHeader(step)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -118,26 +123,86 @@ fun FullScreenPermissionGuide(
 }
 
 @Composable
+private fun GuideStepHeader(step: PermissionManager.Step) {
+    val order = PermissionManager.Step.values().toList()
+    val index = order.indexOf(step)
+    if (index <= 0) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 24.dp, end = 24.dp, top = 16.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "初始化设置",
+                fontSize = 18.sp,
+                color = GuideBody.copy(alpha = 0.6f),
+                fontFamily = FontFamily.SansSerif
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "${index + 1} / ${order.size}",
+                fontSize = 18.sp,
+                color = GuideHighlight,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.SansSerif
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            order.indices.forEach { i ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(6.dp)
+                        .background(
+                            if (i <= index) GuideHighlight else GuideBody.copy(alpha = 0.14f),
+                            RoundedCornerShape(3.dp)
+                        )
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun WelcomePage() {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = "欢迎使用",
-            fontSize = 40.sp,
-            color = GuideBody,
-            fontFamily = FontFamily.SansSerif,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(12.dp))
+        // 圆形徽标：径向渐变 + 亮边，比纯文字更有「开机」的仪式感
+        Box(
+            modifier = Modifier
+                .size(176.dp)
+                .background(
+                    Brush.radialGradient(
+                        listOf(GuideHighlight.copy(alpha = 0.30f), GuideHighlight.copy(alpha = 0.03f))
+                    ),
+                    CircleShape
+                )
+                .border(3.dp, GuideHighlight.copy(alpha = 0.85f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "SAGE",
+                fontSize = 46.sp,
+                color = GuideHighlight,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.SansSerif
+            )
+        }
+        Spacer(Modifier.height(24.dp))
         Text(
             text = "SAGE 按键机",
             fontSize = 46.sp,
-            lineHeight = 58.sp,
+            lineHeight = 56.sp,
             color = GuideHighlight,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.SansSerif,
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(10.dp))
         Text(
             text = "简单、好按、看得清",
             fontSize = 28.sp,
@@ -145,6 +210,21 @@ private fun WelcomePage() {
             fontFamily = FontFamily.SansSerif,
             textAlign = TextAlign.Center
         )
+        Spacer(Modifier.height(24.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf("大按键", "大字体", "一键拨号").forEach { tag ->
+                Text(
+                    text = tag,
+                    fontSize = 20.sp,
+                    color = GuideBody.copy(alpha = 0.85f),
+                    fontFamily = FontFamily.SansSerif,
+                    modifier = Modifier
+                        .background(GuideCard, RoundedCornerShape(50))
+                        .border(1.dp, GuideBody.copy(alpha = 0.2f), RoundedCornerShape(50))
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+        }
     }
 }
 
@@ -241,12 +321,18 @@ private fun PermissionLine(name: String, reason: String) {
     }
 }
 
+private data class FeatureCard(val icon: String, val title: String, val desc: String, val tag: String)
+
 @Composable
 private fun FeaturesPage() {
+    // v1.3.5：3 张 → 6 张，把这一年的新功能（常用号码、桌面九格/添加到桌面、控制中心、农历）补进来
     val pages = listOf(
-        Triple("拨号", "方向键选号码，绿色键一键拨出", "📞"),
-        Triple("相册", "按文件夹看照片，双指放大细节", "🖼"),
-        Triple("快捷键", "待机上下左右直达常用功能", "🔑")
+        FeatureCard("📞", "一键拨号", "数字键盘直接按号码\n绿色键一键呼出", "通话"),
+        FeatureCard("🔢", "常用号码", "待机按 1~9 直接显示是谁\n再按绿键拨打", "快捷"),
+        FeatureCard("🧩", "桌面九宫格", "3×3 放常用应用\n微信「添加到桌面」也接得住", "新"),
+        FeatureCard("🎛", "控制中心", "待机按 ↑ 打开\n音量亮度 5 档、字体、闹钟", "控制"),
+        FeatureCard("📅", "日历带农历", "公历农历同屏\n初一、节气一目了然", "工具"),
+        FeatureCard("🔊", "语音播报", "菜单、短信都能读出来\n看得清也听得见", "语音")
     )
     val pagerState = rememberPagerState(pageCount = { pages.size })
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
@@ -257,38 +343,62 @@ private fun FeaturesPage() {
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.SansSerif
         )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "SAGE 按键机能做什么",
+            fontSize = 20.sp,
+            color = GuideBody.copy(alpha = 0.65f),
+            fontFamily = FontFamily.SansSerif
+        )
         Spacer(Modifier.height(14.dp))
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(320.dp)
+                .height(352.dp)
         ) { page ->
-            val (title, desc, icon) = pages[page]
+            val f = pages[page]
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-                    .background(GuideCard, RoundedCornerShape(20.dp))
-                    .border(2.dp, GuideHighlight, RoundedCornerShape(20.dp))
-                    .padding(20.dp),
+                    .padding(horizontal = 4.dp)
+                    .background(
+                        Brush.verticalGradient(listOf(Color(0xFF1D222B), GuideCard)),
+                        RoundedCornerShape(28.dp)
+                    )
+                    .border(2.dp, GuideHighlight.copy(alpha = 0.55f), RoundedCornerShape(28.dp))
+                    .padding(22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Text(icon, fontSize = 64.sp)
-                Spacer(Modifier.height(16.dp))
+                Box(
+                    modifier = Modifier
+                        .size(96.dp)
+                        .background(GuideHighlight.copy(alpha = 0.14f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(f.icon, fontSize = 46.sp)
+                }
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    title,
-                    fontSize = 34.sp,
+                    text = f.tag,
+                    fontSize = 16.sp,
+                    color = GuideHighlight.copy(alpha = 0.75f),
+                    fontFamily = FontFamily.SansSerif
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    f.title,
+                    fontSize = 32.sp,
                     color = GuideHighlight,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.SansSerif
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    desc,
-                    fontSize = 24.sp,
-                    lineHeight = 34.sp,
+                    f.desc,
+                    fontSize = 22.sp,
+                    lineHeight = 32.sp,
                     color = GuideBody,
                     fontFamily = FontFamily.SansSerif,
                     textAlign = TextAlign.Center
@@ -301,18 +411,18 @@ private fun FeaturesPage() {
                 Box(
                     modifier = Modifier
                         .padding(4.dp)
-                        .width(if (index == pagerState.currentPage) 28.dp else 12.dp)
-                        .height(if (index == pagerState.currentPage) 12.dp else 8.dp)
+                        .width(if (index == pagerState.currentPage) 26.dp else 10.dp)
+                        .height(10.dp)
                         .background(
-                            if (index == pagerState.currentPage) GuideHighlight else GuideBody.copy(alpha = 0.4f),
-                            RoundedCornerShape(6.dp)
+                            if (index == pagerState.currentPage) GuideHighlight else GuideBody.copy(alpha = 0.35f),
+                            RoundedCornerShape(5.dp)
                         )
                 )
             }
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "左右滑动查看",
+            text = "左右滑动查看 ${pagerState.currentPage + 1} / ${pages.size}",
             fontSize = 20.sp,
             color = GuideBody.copy(alpha = 0.7f),
             fontFamily = FontFamily.SansSerif

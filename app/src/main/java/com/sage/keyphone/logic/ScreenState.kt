@@ -1062,8 +1062,9 @@ data class UiState(
             Screen.CAMERA -> if (cameraVideoMode) "拍照模式" else "录像模式"
             // 看图页：左软键留空——中键已经是「系统看图」，两个软键同名会像有两个入口
             Screen.GALLERY_VIEW -> " "
-            // 桌面 / 挑应用 / 应用快捷方式：左软键返回
-            Screen.DESKTOP, Screen.DESKTOP_PICK, Screen.APP_SHORTCUTS -> "返回"
+            // 桌面 / 挑应用：左软键返回；应用快捷方式页左软键 = 添加到桌面（v1.3.5）
+            Screen.DESKTOP, Screen.DESKTOP_PICK -> "返回"
+            Screen.APP_SHORTCUTS -> "添加"
             else -> " "
         }
 

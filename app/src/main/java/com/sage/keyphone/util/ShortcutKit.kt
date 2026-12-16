@@ -146,6 +146,57 @@ object ShortcutKit {
         }
     }
 
+    /**
+     * 把「长按应用图标」列出的某个应用快捷方式放进桌面第一个空格（v1.3.5）。
+     * 返回：1~9 = 放进的格号；0 = 这个快捷方式已经在桌面上；-1 = 9 格已满。
+     * 图标用 LauncherApps.getShortcutIconDrawable 取，存成文件（与 pinned 快捷方式同一套渲染）。
+     */
+    fun addAppShortcut(context: Context, item: AppShortcut): Int {
+        val slots = DesktopStore.load(context).toMutableList()
+        val exists = slots.any {
+            it?.kind == DesktopSlot.KIND_SHORTCUT &&
+                it.packageName == item.packageName && it.shortcutId == item.id
+        }
+        if (exists) return 0
+        val free = slots.indexOfFirst { it == null }
+        if (free < 0) return -1
+        val iconFile = saveAppShortcutIcon(context, item.packageName, item.id)
+        slots[free] = DesktopSlot(
+            kind = DesktopSlot.KIND_SHORTCUT,
+            packageName = item.packageName,
+            label = item.label,
+            intentUri = item.intentUri,
+            shortcutId = item.id,
+            iconFile = iconFile
+        )
+        DesktopStore.save(context, slots)
+        return free + 1
+    }
+
+    private fun saveAppShortcutIcon(context: Context, packageName: String, shortcutId: String): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return ""
+        return runCatching {
+            val la = context.getSystemService(LauncherApps::class.java) ?: return ""
+            val info = la.getShortcuts(
+                LauncherApps.ShortcutQuery()
+                    .setPackage(packageName)
+                    .setShortcutIds(listOf(shortcutId))
+                    .setQueryFlags(
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST
+                    ),
+                Process.myUserHandle()
+            )?.firstOrNull { it.id == shortcutId } ?: return ""
+            val drawable = la.getShortcutIconDrawable(info, 96) ?: return ""
+            val bmp = drawable.toBitmap(96, 96)
+            val name = "as_" + packageName.replace('.', '_') + "_" + shortcutId.hashCode().toUInt() + ".png"
+            val file = File(File(context.filesDir, ICON_DIR), name)
+            file.parentFile?.mkdirs()
+            FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            name
+        }.getOrDefault("")
+    }
+
     /** 用保存下来的 Intent URI 启动；失败 false */
     fun launchUri(context: Context, intentUri: String): Boolean {
         if (intentUri.isEmpty()) return false

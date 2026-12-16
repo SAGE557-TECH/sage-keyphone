@@ -219,7 +219,8 @@ fun AppShortcutScreen(ui: UiState) {
                 FontWeight.Bold
             )
             Spacer(Modifier.weight(1f))
-            Mono("${ui.appShortcuts.size} 项", lcdSp(8f), ScreenDim)
+            // v1.3.5：这里可以「添加」了——左软键把选中的快捷方式放进桌面
+            Mono("OK 打开 · 左软键 添加", lcdSp(8f), ScreenDim)
         }
         Spacer(Modifier.height(3.dp))
         LcdList(

@@ -26,6 +26,18 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.3.5",
+            date = "2026-12-16",
+            summary = "应用快捷方式可加到桌面 · 闹钟补国内品牌 · 引导换新",
+            highlights = listOf(
+                "快捷方式页左软键「添加」：把扫一扫/收付款等放到桌面格子",
+                "闹钟跳转扩充国内品牌：荣耀、联想/Moto、中兴/努比亚、锤子、传音等",
+                "闹钟再加两道保险：常见时钟包名兜底 + 按应用名（时钟/闹钟/Clock）查找",
+                "引导界面新增步骤进度条，欢迎页换成圆形徽标",
+                "特色功能 3 张卡扩到 6 张：常用号码、桌面九格、控制中心、日历农历等"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.3.4",
             date = "2026-12-15",
             summary = "桌面替代后台 · 微信扫一扫/付款码直达",
