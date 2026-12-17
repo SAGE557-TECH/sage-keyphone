@@ -1,5 +1,21 @@
 # 更新日志
 
+## [v1.3.7] - 2026-12-17 — 代码评审补丁：快捷方式稳定性修复
+
+`versionName = 1.3.7`、`versionCode = 137`。基于 `master`（稳定线），只改代码评审找出的 4 处问题。
+
+### 修复
+
+- **B1 · `ShortcutKit.add()` 的 `toUri` 崩溃**：`INSTALL_SHORTCUT` 广播里的目标 Intent 来自任意应用，
+  带不可 URI 化 extras 时 `target.toUri()` 会抛异常（`onReceive` 在主线程 → 直接崩）。
+  现在 `runCatching` 包裹，序列化失败就丢弃这条广播。
+- **B2 · `LauncherApps.Callback` 只注册不注销**：`onResume` 每次回前台都会新注册一份，
+  导致 `onShortcutsChanged` 一次触发 N 次同步且持有 Activity 泄漏。补 `onPause` 成对反注册。
+- **M1 · 快捷方式图标 density 参数传错**：`getShortcutIconDrawable(info, 96)` 的 96 被当成
+  密度（mdpi），系统只给最小图 → 图标发糊。两处改为 `resources.displayMetrics.densityDpi`。
+- **M4 · 钉快捷方式确认页忽略 `accept()` 返回值**：请求过期/失效时用户点「添加」看到的是
+  界面已关但实际没加上。失败改为提示「添加失败，请重新操作」。
+
 ## [v1.3.6] - 2026-12-16 — 闹钟查找改为系统清单 + 失败诊断
 
 `versionName = 1.3.6`、`versionCode = 136`。

@@ -26,6 +26,17 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.3.7",
+            date = "2026-12-17",
+            summary = "代码评审补丁：快捷方式稳定性修复",
+            highlights = listOf(
+                "修复坏 Intent 广播导致「添加到桌面」接收器崩溃",
+                "修复桌面快捷方式回调重复注册（泄漏 + 重复同步）",
+                "修复快捷方式图标按错误密度取值导致模糊",
+                "钉快捷方式确认页 accept 失败时给提示，不再静默关闭"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.3.6",
             date = "2026-12-16",
             summary = "闹钟查找改为系统清单 + 失败诊断",

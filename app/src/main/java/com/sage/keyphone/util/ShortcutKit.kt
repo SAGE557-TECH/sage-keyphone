@@ -187,7 +187,9 @@ object ShortcutKit {
                     ),
                 Process.myUserHandle()
             )?.firstOrNull { it.id == shortcutId } ?: return ""
-            val drawable = la.getShortcutIconDrawable(info, 96) ?: return ""
+            // M1：第二参是 density（dpi 值），不是像素尺寸。传 96 会被当 mdpi 取最小图 → 图标发糊；
+            // 取当前屏幕 densityDpi（320/480 等）才是系统期望的清晰度
+            val drawable = la.getShortcutIconDrawable(info, context.resources.displayMetrics.densityDpi) ?: return ""
             val bmp = drawable.toBitmap(96, 96)
             val name = "as_" + packageName.replace('.', '_') + "_" + shortcutId.hashCode().toUInt() + ".png"
             val file = File(File(context.filesDir, ICON_DIR), name)
@@ -227,7 +229,10 @@ object ShortcutKit {
         iconRes: Intent.ShortcutIconResource?
     ): Boolean {
         val slots = DesktopStore.load(context).toMutableList()
-        val intentUri = target.toUri(Intent.URI_INTENT_SCHEME)
+        // B1：广播里的 Intent 是任意应用给的，带不可 URI 化的 extras 时 toUri 会抛；
+        // 这里在 BroadcastReceiver 主线程，裸调会直接崩溃。改捕获，序列化失败就丢弃这条
+        val intentUri = runCatching { target.toUri(Intent.URI_INTENT_SCHEME) }.getOrNull()
+        if (intentUri.isNullOrEmpty()) return false
         if (slots.any { it?.kind == DesktopSlot.KIND_SHORTCUT && it.intentUri == intentUri }) return false
         val free = slots.indexOfFirst { it == null }
         if (free < 0) return false
@@ -316,7 +321,8 @@ object ShortcutKit {
     private fun savePinnedIcon(context: Context, launcherApps: LauncherApps, s: ShortcutInfo): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return ""
         return runCatching {
-            val drawable = launcherApps.getShortcutIconDrawable(s, 96) ?: return ""
+            // M1：同上，按屏幕 densityDpi 取图，不写死 96
+            val drawable = launcherApps.getShortcutIconDrawable(s, context.resources.displayMetrics.densityDpi) ?: return ""
             val bmp = drawable.toBitmap(96, 96)
             val name = "pin_" + s.`package`.orEmpty().replace('.', '_') + "_" + s.id.hashCode().toUInt() + ".png"
             val file = File(File(context.filesDir, ICON_DIR), name)
