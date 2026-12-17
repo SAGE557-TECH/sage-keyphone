@@ -22,10 +22,6 @@ class ConfirmPinShortcutActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            finish()
-            return
-        }
         val request: LauncherApps.PinItemRequest? =
             intent.getParcelableExtra(LauncherApps.EXTRA_PIN_ITEM_REQUEST)
         if (request == null || !request.isValid ||

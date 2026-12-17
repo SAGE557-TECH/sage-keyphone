@@ -194,7 +194,7 @@ private val WORLD_CITIES: List<Pair<String, String>> = listOf(
     "东京" to "Asia/Tokyo"
 )
 
-/** 用 Calendar + TimeZone 计算四城时间，不引入 java.time，避免 minSdk 24 的 desugaring */
+/** 用 Calendar + TimeZone 计算四城时间，不引入 java.time，避免 minSdk 28 的 desugaring */
 fun worldTimes(nowMillis: Long): List<WorldTime> = WORLD_CITIES.map { (city, zoneId) ->
     val zone = TimeZone.getTimeZone(zoneId)
     val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault()).apply { timeZone = zone }

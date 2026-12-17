@@ -56,24 +56,10 @@ object DeviceStatus {
         val simReady = runCatching { manager.simState }.getOrDefault(-1) ==
             TelephonyManager.SIM_STATE_READY
         if (!simReady) return Signal()
-        val level = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching { manager.signalStrength?.level ?: -1 }.getOrDefault(-1)
-        } else {
-            legacyLevel(manager)
-        }
+        // minSdk 28：signalStrength.level 恒可用，legacyLevel 的兜底删除
+        val level = runCatching { manager.signalStrength?.level ?: -1 }.getOrDefault(-1)
         return Signal(level = level.coerceIn(-1, 4), airplane = false)
     }
-
-    /**
-     * Android 9 以前没有 SignalStrength#level，只能按「有没有注册到网络」粗分。
-     *
-     * 这里只看 networkOperator：它不需要任何权限。
-     * 不用 serviceState —— 那个接口要 READ_PHONE_STATE 与定位权限，本应用一概不申请，
-     * 调了只会抛异常，还会让「读信号」变成一个要权限的功能。
-     */
-    private fun legacyLevel(manager: TelephonyManager): Int = runCatching {
-        if (!manager.networkOperator.isNullOrEmpty()) 3 else -1
-    }.getOrDefault(-1)
 
     // ---------------------------------------------------------------- 媒体音量
 

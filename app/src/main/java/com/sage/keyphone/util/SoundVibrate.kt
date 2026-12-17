@@ -69,18 +69,13 @@ class SoundVibrate(context: Context) {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun vibrate() {
         val vibrator = resolveVibrator() ?: return
         if (!vibrator.hasVibrator()) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(
-                VibrationEffect.createOneShot(VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE)
-            )
-        } else {
-            // API 24/25 没有 VibrationEffect，走旧接口
-            vibrator.vibrate(VIBRATE_MS)
-        }
+        // minSdk 28：VibrationEffect 恒可用，旧的 vibrate(long) 已删
+        vibrator.vibrate(
+            VibrationEffect.createOneShot(VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE)
+        )
     }
 
     private fun resolveVibrator(): Vibrator? =

@@ -882,22 +882,20 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             "REQUEST_PIN" -> {
                 // debug：走真实 requestPinShortcut（应弹我们的 ConfirmPinShortcutActivity 确认页）
                 val app = getApplication<Application>()
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                    val sm = app.getSystemService(android.content.pm.ShortcutManager::class.java)
-                    val target = Intent().setComponent(
-                        android.content.ComponentName(
-                            com.sage.keyphone.BuildConfig.APPLICATION_ID,
-                            "${com.sage.keyphone.BuildConfig.APPLICATION_ID}.MainActivity"
-                        )
-                    ).setAction(Intent.ACTION_MAIN)
-                    val info = android.content.pm.ShortcutInfo.Builder(app, "dbg_pin_test")
-                        .setShortLabel("钉测试")
-                        .setIntent(target)
-                        .build()
-                    runCatching {
-                        sm?.setDynamicShortcuts(listOf(info))
-                        sm?.requestPinShortcut(info, null)
-                    }
+                val sm = app.getSystemService(android.content.pm.ShortcutManager::class.java)
+                val target = Intent().setComponent(
+                    android.content.ComponentName(
+                        com.sage.keyphone.BuildConfig.APPLICATION_ID,
+                        "${com.sage.keyphone.BuildConfig.APPLICATION_ID}.MainActivity"
+                    )
+                ).setAction(Intent.ACTION_MAIN)
+                val info = android.content.pm.ShortcutInfo.Builder(app, "dbg_pin_test")
+                    .setShortLabel("钉测试")
+                    .setIntent(target)
+                    .build()
+                runCatching {
+                    sm?.setDynamicShortcuts(listOf(info))
+                    sm?.requestPinShortcut(info, null)
                 }
             }
             "SIMULATE_SHORTCUT" -> {

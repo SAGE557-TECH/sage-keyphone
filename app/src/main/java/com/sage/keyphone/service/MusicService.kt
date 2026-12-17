@@ -180,13 +180,8 @@ class MusicService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val subtitle = if (state.playing) "播放中 · $artist" else "已暂停 · $artist"
-        // Android 8 才按渠道发通知；8 以下没有渠道概念，走老构造函数
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
+        // minSdk 28：8 以下的老构造函数已删，统一走带渠道的 Builder
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_note)
             .setContentTitle(title)
             .setContentText(subtitle)
@@ -230,7 +225,6 @@ class MusicService : Service() {
     )
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         // 低优先级：只在通知栏挂着，不响不震，不打断老人正在做的事

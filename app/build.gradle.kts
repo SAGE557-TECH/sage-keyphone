@@ -31,10 +31,11 @@ android {
 
     defaultConfig {
         applicationId = "com.sage.keyphone"
-        minSdk = 24
+        // v2.0 alpha1：最低 Android 9（API 28）；Android 7 / 8 不再维护
+        minSdk = 28
         targetSdk = 34
-        versionCode = 136
-        versionName = "1.3.6"
+        versionCode = 20001
+        versionName = "2.0.0-alpha1"
         // 只保留中英文资源，减小体积
         resourceConfigurations += listOf("zh", "en")
     }
@@ -91,6 +92,11 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        // v2.0：minSdk 28 后 AGP 默认把 dex 以 STORED（不压缩）打包——安装包从 4.8MB 涨到 11.4MB。
+        // 目标用户是老人机（存储/流量都紧），这里显式沿用旧式压缩：APK 小一半，安装时解压。
+        dex {
+            useLegacyPackaging = true
         }
     }
 }

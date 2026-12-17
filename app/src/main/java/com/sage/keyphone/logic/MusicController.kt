@@ -335,31 +335,20 @@ object MusicController {
     private fun wrapIndex(index: Int, size: Int): Int =
         if (size <= 0) 0 else ((index % size) + size) % size
 
-    /** 申请音频焦点；老系统走已废弃的重载，行为一致 */
+    /** 申请音频焦点（v2.0：minSdk 28，统一走 AudioFocusRequest，旧的 listener 重载已删） */
     private fun requestFocus(): Boolean {
         val manager = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return true
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(audioAttributes)
-                .setOnAudioFocusChangeListener(focusListener)
-                .build()
-            focusRequest = request
-            manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        } else {
-            @Suppress("DEPRECATION")
-            manager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) ==
-                AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        }
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(audioAttributes)
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+        focusRequest = request
+        return manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     }
 
     private fun abandonFocus() {
         val manager = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            focusRequest?.let { manager.abandonAudioFocusRequest(it) }
-            focusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            manager.abandonAudioFocus(focusListener)
-        }
+        focusRequest?.let { manager.abandonAudioFocusRequest(it) }
+        focusRequest = null
     }
 }

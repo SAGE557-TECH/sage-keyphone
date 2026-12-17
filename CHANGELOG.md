@@ -1,5 +1,22 @@
 # 更新日志
 
+## [v2.0.0-alpha1] - 2026-12-17 — 只支持 Android 9 及以上（分支 v2.0）
+
+`versionName = 2.0.0-alpha1`、`versionCode = 20001`、`minSdk = 28`（原 24）。
+
+> 大版本分支 `v2.0`。稳定线仍是 `master` 的 v1.3.6（Android 7.0+）。
+
+### 变更
+
+- **最低系统 Android 9（API 28）**：Android 7 / 8 不再维护。
+- **移除 17 处恒真分支**（`SDK_INT` 对 O / P / N_MR1 的判断），统一走新接口：
+  - 音频焦点：统一 `AudioFocusRequest`（删旧 `requestAudioFocus` / `abandonAudioFocus` 重载）
+  - 通知：统一带渠道的 `Notification.Builder(this, CHANNEL_ID)`
+  - 震动：统一 `VibrationEffect`
+  - 信号强度：统一 `SignalStrength.level`（删 `legacyLevel`）
+  - 锁屏无障碍 / 快捷方式（ShortcutKit、ConfirmPinShortcutActivity）/ 版本号 `longVersionCode`
+- **保留的低版本判断**：Q / R / S / T / U（Android 10~14）正常保留。
+
 ## [v1.3.6] - 2026-12-16 — 闹钟查找改为系统清单 + 失败诊断
 
 `versionName = 1.3.6`、`versionCode = 136`。

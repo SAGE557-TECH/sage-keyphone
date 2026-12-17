@@ -7,8 +7,9 @@
 
 - 应用名称：SAGE 按键机
 - 包名 / applicationId：`com.sage.keyphone`
-- 当前版本：**v1.3.6**（versionCode 136）
-- 最低版本：Android 7.0（API 24），目标版本：Android 14（API 34）
+- 当前版本：**v2.0.0-alpha1**（versionCode 20001，分支 `v2.0`；稳定线为 v1.3.6）
+- 最低版本：Android 9.0（API 28），目标版本：Android 14（API 34）
+- v2.0 起不再维护 Android 7 / 8（API 24~27），相关兼容分支已移除
 
 ## 下载
 

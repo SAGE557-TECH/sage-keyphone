@@ -94,10 +94,9 @@ class SageAccessibilityService : AccessibilityService() {
          *
          * 普通应用锁屏要 DEVICE_ADMIN 且会被用户视为高危权限，
          * 无障碍的 `GLOBAL_ACTION_LOCK_SCREEN`（API 28+）是唯一不需要申请设备管理员的途径。
-         * 低版本或服务没连上时返回 false，由调用方提示。
+         * 服务没连上时返回 false，由调用方提示。
          */
         fun lockScreen(): Boolean {
-            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return false
             val service = instance ?: return false
             return runCatching {
                 service.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)

@@ -49,7 +49,6 @@ object ShortcutKit {
      * false 时应用的 requestPinShortcut 会直接失败（微信那边就弹「无法添加」）。
      */
     fun canPinShortcuts(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         val sm = context.getSystemService(ShortcutManager::class.java) ?: return false
         return runCatching { sm.isRequestPinShortcutSupported }.getOrDefault(false)
     }
@@ -63,34 +62,31 @@ object ShortcutKit {
      * 失败才退回 intentUri。
      */
     fun launchAppShortcut(context: Context, packageName: String, shortcutId: String, intentUri: String): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val la = context.getSystemService(LauncherApps::class.java)
-            val info = runCatching {
-                la?.getShortcuts(
-                    LauncherApps.ShortcutQuery()
-                        .setPackage(packageName)
-                        .setShortcutIds(listOf(shortcutId))
-                        .setQueryFlags(
-                            LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
-                                LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
-                                LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
-                        ),
-                    Process.myUserHandle()
-                )?.firstOrNull { it.id == shortcutId }
-            }.getOrNull()
-            if (info != null) {
-                val ok = runCatching {
-                    la?.startShortcut(info, null as android.graphics.Rect?, null as android.os.Bundle?)
-                }.isSuccess
-                if (ok) return true
-            }
+        val la = context.getSystemService(LauncherApps::class.java)
+        val info = runCatching {
+            la?.getShortcuts(
+                LauncherApps.ShortcutQuery()
+                    .setPackage(packageName)
+                    .setShortcutIds(listOf(shortcutId))
+                    .setQueryFlags(
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+                    ),
+                Process.myUserHandle()
+            )?.firstOrNull { it.id == shortcutId }
+        }.getOrNull()
+        if (info != null) {
+            val ok = runCatching {
+                la?.startShortcut(info, null as android.graphics.Rect?, null as android.os.Bundle?)
+            }.isSuccess
+            if (ok) return true
         }
         return launchUri(context, intentUri)
     }
 
     /** 本应用当前是不是「能读别人快捷方式」的默认桌面（决定 pinned 同步与长按快捷方式能不能用） */
     fun canReceiveShortcuts(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return false
         return runCatching { launcherApps.hasShortcutHostPermission() }.getOrDefault(false)
     }
@@ -125,7 +121,6 @@ object ShortcutKit {
      * 需要本应用是默认桌面（hasShortcutHostPermission）；否则返回空表。
      */
     fun appShortcuts(context: Context, packageName: String): List<AppShortcut> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return emptyList()
         val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return emptyList()
         val list = runCatching {
             launcherApps.getShortcuts(
@@ -174,7 +169,6 @@ object ShortcutKit {
     }
 
     private fun saveAppShortcutIcon(context: Context, packageName: String, shortcutId: String): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return ""
         return runCatching {
             val la = context.getSystemService(LauncherApps::class.java) ?: return ""
             val info = la.getShortcuts(
@@ -268,7 +262,6 @@ object ShortcutKit {
      * 每次回到本应用（onHostResume）调一次：新添的补进空位，用户删过的不再补。
      */
     fun syncPinned(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return
         if (!runCatching { launcherApps.hasShortcutHostPermission() }.getOrDefault(false)) return
         val pinned = runCatching {
@@ -314,7 +307,6 @@ object ShortcutKit {
     }
 
     private fun savePinnedIcon(context: Context, launcherApps: LauncherApps, s: ShortcutInfo): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return ""
         return runCatching {
             val drawable = launcherApps.getShortcutIconDrawable(s, 96) ?: return ""
             val bmp = drawable.toBitmap(96, 96)

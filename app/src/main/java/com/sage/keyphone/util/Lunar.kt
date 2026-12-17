@@ -6,8 +6,8 @@ import java.util.Calendar
 /**
  * 农历换算（v1.3.3）：给日历格子里的小字用。
  *
- * 不自带 1900~2100 的压缩表：Android 从 API 24 起系统里就有 ICU 的 [ChineseCalendar]，
- * 本项目 minSdk 正好是 24，直接用它算，比自己维护一张表可靠得多，也不会写错闰月。
+ * 不自带 1900~2100 的压缩表：系统自带 ICU 的 [ChineseCalendar]（v2.0 起 minSdk 28），
+ * 直接用它算，比自己维护一张表可靠得多，也不会写错闰月。
  */
 object Lunar {
 

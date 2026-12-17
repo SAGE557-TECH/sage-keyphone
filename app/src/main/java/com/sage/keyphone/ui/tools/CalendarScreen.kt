@@ -31,7 +31,7 @@ private val WEEK_HEADERS = listOf("日", "一", "二", "三", "四", "五", "六
 
 /**
  * 日历：当月网格 + 今天高亮。
- * 只用 java.util.Calendar，不引 java.time，避免 minSdk 24 的 desugaring。
+ * 只用 java.util.Calendar，不引 java.time，避免 minSdk 28 的 desugaring。
  */
 @Composable
 fun CalendarScreen(ui: UiState) {

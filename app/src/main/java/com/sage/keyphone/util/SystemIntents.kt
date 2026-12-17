@@ -373,11 +373,8 @@ object SystemIntents {
         val packageInfo = runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0)
         }.getOrNull()
-        val versionCode = when {
-            packageInfo == null -> 0L
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> packageInfo.longVersionCode
-            else -> packageInfo.versionCode.toLong()
-        }
+        // minSdk 28：longVersionCode 恒可用
+        val versionCode = packageInfo?.longVersionCode ?: 0L
         return DeviceInfo(
             model = Build.MODEL.ifBlank { "未知" },
             androidVersion = "${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）",

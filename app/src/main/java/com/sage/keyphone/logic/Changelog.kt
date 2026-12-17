@@ -26,6 +26,16 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v2.0.0-alpha1",
+            date = "2026-12-17",
+            summary = "仅支持 Android 9 及以上（大版本分支）",
+            highlights = listOf(
+                "最低系统提升到 Android 9（API 28），不再支持 Android 7 / 8",
+                "移除低版本兼容分支：通知渠道、震动效果、音频焦点、信号强度等统一走新接口",
+                "桌面快捷方式相关接口不再做版本判断"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.3.6",
             date = "2026-12-16",
             summary = "闹钟查找改为系统清单 + 失败诊断",
