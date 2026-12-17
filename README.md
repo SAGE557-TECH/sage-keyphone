@@ -1,5 +1,8 @@
 # SAGE 按键机
 
+> **v1.x 线已封档（2026-12-17）**：最终版本为 **v1.3.7**（支持 Android 7.0+）。
+> 后续开发转到 **`v2.0` 分支**（v2.0.0-alpha1 起，仅 Android 9 / API 28+），本分支不再更新。
+
 把一部 Android 手机变成一台**按键机**：屏幕、数字键盘、软键与实体按键全部重画，方向键 + 软键 + T9 九宫格输入，
 并接入系统能力（默认桌面、最近任务、通知栏、语音播报、真实文件管理）。
 
@@ -15,9 +18,9 @@
 | 渠道 | 地址 | 说明 |
 | --- | --- | --- |
 | **国内网盘（推荐）** | <https://wwaxv.lanzouc.com/b01jtmoqpi>　提取码 `1cfu` | 免登录、国内直连，不必访问 GitHub |
-| GitHub Releases | [v1.3.3](https://github.com/SAGE557-TECH/sage-keyphone/releases/tag/v1.3.3) | 能直连 GitHub 时使用 |
+| GitHub Releases | [v1.3.3](https://github.com/SAGE557-TECH/sage-keyphone/releases/tag/v1.3.7) | 能直连 GitHub 时使用 |
 
-- 网盘里有两个包：装 **`SAGE-keyphone-v1.3.0-release.apk`**（约 5 MB）即可，
+- 网盘里有两个包：装 **`SAGE-keyphone-v1.3.7-release.apk`**（约 4.9 MB）即可，
   `-debug.apk` 只是留给调试用，两者签名不同、不能互相覆盖安装。
 - 两个渠道的 APK 内容完全一致，都可以用本页「签名说明」里的 SHA-256 与证书指纹核验。
 - 网盘链接若失效，以 GitHub Releases 为准 —— 仓库本身不存放 APK（`dist/` 在 `.gitignore` 中）。
