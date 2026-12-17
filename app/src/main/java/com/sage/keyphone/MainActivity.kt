@@ -332,6 +332,16 @@ class MainActivity : ComponentActivity() {
         viewModel.onHostStop()
     }
 
+    override fun onPause() {
+        super.onPause()
+        // B2：与 onResume 的 registerCallback 成对注销——registerCallback 每次都会新建一个
+        // Binder callback，不注销则每回前台叠一份：一次 onShortcutsChanged 触发 N 次同步，
+        // 匿名 callback 还强引用 Activity 造成泄漏
+        runCatching {
+            getSystemService(android.content.pm.LauncherApps::class.java)?.unregisterCallback(shortcutCallback)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         runCatching {

@@ -39,7 +39,16 @@ class ConfirmPinShortcutActivity : Activity() {
             .setTitle("添加到桌面")
             .setMessage("把「$label」放进 SAGE 桌面的空位？")
             .setPositiveButton("添加") { _, _ ->
-                runCatching { request.accept() }
+                // M4：accept() 返回 false = 请求过期/失效，不能静默关页面——
+                // 用户以为加上了，实际桌面不会出现快捷方式
+                val accepted = runCatching { request.accept() }.getOrDefault(false)
+                if (!accepted) {
+                    android.widget.Toast.makeText(
+                        this,
+                        "添加失败，请重新操作",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
                 finish()
             }
             .setNegativeButton("取消") { _, _ -> finish() }

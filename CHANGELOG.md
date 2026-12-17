@@ -6,6 +6,13 @@
 
 > 大版本分支 `v2.0`。稳定线仍是 `master` 的 v1.3.6（Android 7.0+）。
 
+### 修复（同步自 v1.3.7 评审补丁）
+
+- `ShortcutKit.add()` 的 `toUri` 加 `runCatching`（坏 Intent 广播不再从主线程抛崩）
+- `LauncherApps.Callback` 在 `onPause` 反注册（不再随 onResume 叠份/泄漏）
+- `getShortcutIconDrawable` 的 density 参数改用 `densityDpi`（图标不再发糊）
+- 钉快捷方式确认页检查 `accept()` 返回值，失败 Toast 提示
+
 ### 变更
 
 - **最低系统 Android 9（API 28）**：Android 7 / 8 不再维护。
