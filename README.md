@@ -18,7 +18,7 @@
 | 渠道 | 地址 | 说明 |
 | --- | --- | --- |
 | **国内网盘（推荐）** | <https://wwaxv.lanzouc.com/b01jtmoqpi>　提取码 `1cfu` | 免登录、国内直连，不必访问 GitHub |
-| GitHub Releases | [v1.3.3](https://github.com/SAGE557-TECH/sage-keyphone/releases/tag/v1.3.7) | 能直连 GitHub 时使用 |
+| GitHub Releases | [v1.3.7](https://github.com/SAGE557-TECH/sage-keyphone/releases/tag/v1.3.7) | 能直连 GitHub 时使用 |
 
 - 网盘里有两个包：装 **`SAGE-keyphone-v1.3.7-release.apk`**（约 4.9 MB）即可，
   `-debug.apk` 只是留给调试用，两者签名不同、不能互相覆盖安装。
@@ -208,9 +208,25 @@ apksigner verify --print-certs SAGE-keyphone-v1.0.0-release.apk
 - 语音播报依赖系统 TTS 引擎；精简 ROM 不带引擎时只显示状态、不发声。
 - 本应用不内置短信发送能力（需成为默认短信应用才会真正发送），写短信是唤起系统短信应用。
 
-## 九、更新日志
+## 九、版本沿革
 
-详见 [CHANGELOG.md](CHANGELOG.md)。开发交接见 [HANDOFF.md](HANDOFF.md)。
+![SAGE 按键机 7 天开发时间线：2026-12-11 → 12-17](docs/assets/timeline-7days.png)
+
+**7 天，从 0 到 1。** 2026-12-11 以「RetroPhone」起步，2026-12-17 以 v1.3.7 封档：
+
+| 日期 | 阶段 | 关键进展 | 体量 |
+| --- | --- | --- | --- |
+| 12-11 | RetroPhone 试作期（未发布） | 10 文件 MVP 起步；四角实体键布局；8 工具屏；四档字号缩放；设置分类 / 存储 / 关于；游戏 + 多媒体；真实设备数据 + T9 拼音搜索 | 10 文件起步 → 42 文件 / 7,445 行 |
+| 12-12 | 真实能力接入 | MediaStore 真实音乐 / 视频 / 图库；MediaRecorder 录音；待机下键微信 / 支付宝 / 抖音；后台音乐 + MediaSession；真实电量；短信收件箱；修「通讯录拨错号」 | debug 约 9.19 MB |
+| 12-13 | 更名 SAGE · 内部 1.0 → 1.2 · 对外 v1.0.0 | 包名 `com.sage.keyphone`；接入 Room / CameraX / Coil；按键语义重构；全屏沉浸；语音播报；真实文件管理；20:35 重开库定基线 | 75 文件 / 15,882 行 |
+| 12-14 ~ 12-17 | 公开迭代 v1.3.0 → v1.3.7 | 控制中心 5 档；常用应用 3×3；日历农历；桌面接「添加到桌面」/ 应用快捷方式；闹钟改走系统清单；代码评审 4 处补丁 | 87 文件 / 19,516 行 |
+| 12-17 | v1.x 封档，转 `v2.0` 分支 | 终版 v1.3.7（归档 tag `v1.x-final`）；v2.0.0-alpha1 仅支持 Android 9+，清 17 处旧版本分支 | 87 文件 / 19,461 行 |
+
+> **v1.0.0 之前的前史**：12-11～12-12 是未发布的 RetroPhone 试作期（无 git 记录）；
+> 12-13 当天还有一段内部线 v1.0.0（16:45）→ v1.1.0（17:29）→ v1.2.0（19:54），
+> 随后 20:35 重新开库、以 v1.0.0 为基线对外发布，对外 v1.0.0 已包含上述全部成果。
+
+完整的逐版本变更见 [CHANGELOG.md](CHANGELOG.md)；开发交接见 [HANDOFF.md](HANDOFF.md)。
 
 ## 十、参与贡献
 
