@@ -43,6 +43,16 @@ class NoteRepository(context: Context) {
         prefs.edit().remove(KEY_NOTES).apply()
     }
 
+    /** 用备份内容整体替换（v1.3.8 导入）：去空条、去重时间戳、按时间倒序、截到上限 */
+    fun replaceAll(notes: List<Note>) {
+        val cleaned = notes
+            .filter { it.content.isNotBlank() }
+            .distinctBy { it.timestamp }
+            .sortedByDescending { it.timestamp }
+            .take(MAX_NOTES)
+        persist(cleaned)
+    }
+
     private fun persist(notes: List<Note>) {
         val array = JSONArray()
         notes.forEach { note ->

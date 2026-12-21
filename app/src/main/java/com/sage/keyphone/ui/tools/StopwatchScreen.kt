@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import android.os.SystemClock
 import androidx.compose.ui.unit.dp
 import com.sage.keyphone.ui.theme.lcdSp
 import com.sage.keyphone.logic.UiState
@@ -27,10 +28,12 @@ import kotlinx.coroutines.delay
 /** 秒表：50ms 刷新一次显示。运行中才起协程，暂停即取消，避免后台空转 */
 @Composable
 fun StopwatchScreen(ui: UiState) {
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    // 修：以前用 System.currentTimeMillis（墙上时钟）计时，用户手动改时间或系统自动校时
+    // 会让秒表突然快进/倒退甚至变负数。改用开始就单调递增的 elapsedRealtime
+    var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(ui.stopwatchRunning) {
         while (ui.stopwatchRunning) {
-            now = System.currentTimeMillis()
+            now = SystemClock.elapsedRealtime()
             delay(50L)
         }
     }

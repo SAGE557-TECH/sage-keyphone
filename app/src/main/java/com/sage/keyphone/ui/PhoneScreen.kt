@@ -44,7 +44,9 @@ fun PhoneScreen(
     requestNotificationPermission: () -> Unit,
     requestSmsPermission: () -> Unit,
     requestCameraPermission: () -> Unit,
-    openWallpaperPicker: () -> Unit
+    openWallpaperPicker: () -> Unit,
+    openBackupExport: () -> Unit = {},
+    openBackupImport: () -> Unit = {}
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -107,6 +109,14 @@ fun PhoneScreen(
     // 壁纸选择器必须挂在 Activity 的 ActivityResult 上，这里只转发调用
     LaunchedEffect(ui.wallpaperPickerTick) {
         if (ui.wallpaperPickerTick > 0) openWallpaperPicker()
+    }
+
+    // 数据备份（v1.3.8）：同样由 Activity 的 ActivityResult 拉起系统文件选择器
+    LaunchedEffect(ui.backupExportTick) {
+        if (ui.backupExportTick > 0) openBackupExport()
+    }
+    LaunchedEffect(ui.backupImportTick) {
+        if (ui.backupImportTick > 0) openBackupImport()
     }
 
 

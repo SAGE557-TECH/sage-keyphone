@@ -26,6 +26,18 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.3.8",
+            date = "2026-12-21",
+            summary = "数据备份导入导出 · 工具逻辑修复",
+            highlights = listOf(
+                "设置新增「数据备份」：导出 / 导入联系人、笔记、通话、桌面、常用设置",
+                "计算器：修复换运算符失效、算完后再按数字接在结果后面",
+                "农历：修复日名整体错位（初十/十二/廿二等）与闰月丢「闰」",
+                "工具：秒表改单调时钟、世界时间整分刷新、换算空输入显示 0.00",
+                "记事本保存/清空清掉残留拼音；日历翻月顶部农历跟着所看月份变"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.3.7",
             date = "2026-12-17",
             summary = "代码评审补丁：快捷方式稳定性修复",

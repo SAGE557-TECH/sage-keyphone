@@ -217,6 +217,19 @@ object ShortcutKit {
         prefs.edit().putStringSet(KEY_IGNORED, old + key).apply()
     }
 
+    /** 备份用：当前「不再补回来」的黑名单 */
+    fun ignoredKeys(context: Context): List<String> =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_IGNORED, emptySet())?.toList().orEmpty()
+
+    /** 导入用：整体替换黑名单 */
+    fun replaceIgnored(context: Context, keys: Collection<String>) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_IGNORED, keys.toSet())
+            .apply()
+    }
+
     /**
      * 收到一个「添加到桌面」请求：标题 + 目标 Intent + 可选图标。
      * 放进第一个空位；重复（同目标 Intent）或 9 格满了就忽略。返回是否放入。

@@ -52,6 +52,8 @@ enum class Screen {
     SETTINGS_ACCESSIBILITY,
     /** v1.1.0：更新日志，只读列表 */
     SETTINGS_CHANGELOG,
+    /** v1.3.8：数据备份——导出 / 导入（联系人、笔记、通话、桌面、设置） */
+    SETTINGS_BACKUP,
     /** v1.2.0：真实文件浏览（从主菜单进入，原设置里的「文件管理」上移） */
     FILE_MANAGER,
     TOOLS,
@@ -251,7 +253,9 @@ val TOOL_ITEMS: List<String> = listOf(
  */
 val SETTING_CATEGORIES: List<String> = listOf(
     "声音与振动", "情景模式", "显示设置", "网络与连接", "电池与省电", "语音播报",
-    "存储", "关于", "无障碍服务", "常用联系人"
+    "存储", "关于", "无障碍服务", "常用联系人",
+    // v1.3.8：备份与恢复
+    "数据备份"
 )
 
 /** 语音播报页两行：总开关（可切）、引擎状态（只读，念出来也没意义） */
@@ -534,6 +538,14 @@ data class UiState(
     // ---- 设置：更新日志（v1.1.0） ----
     /** 更新日志列表光标，上下键移动并自动滚到可见处 */
     val changelogIndex: Int = 0,
+
+    // ---- 设置：数据备份（v1.3.8） ----
+    /** 备份页光标：0 导出、1 导入 */
+    val backupIndex: Int = 0,
+    /** 选导出位置的信号：页面 LaunchedEffect 监听到后拉起 CreateDocument */
+    val backupExportTick: Int = 0,
+    /** 选导入文件的信号：页面 LaunchedEffect 监听到后拉起 OpenDocument */
+    val backupImportTick: Int = 0,
 
     // ---- 存储 ----
     val storageIndex: Int = 0,
@@ -1131,6 +1143,8 @@ data class UiState(
             Screen.SETTINGS_ACCESSIBILITY -> if (accessibilityIndex == 0) " " else "执行"
             // 更新日志只读：中键不给假动作
             Screen.SETTINGS_CHANGELOG -> " "
+            // 数据备份：光标所在行按下去就是执行（导出 / 导入）
+            Screen.SETTINGS_BACKUP -> "执行"
             // 方格布局下 OK 是「换下一档」，不是开关
             Screen.CONTROL_CENTER -> "切换"
             // 看图页中键 = 交给系统图库看大图；单位换算、短信详情没有确认动作

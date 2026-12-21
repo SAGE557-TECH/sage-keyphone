@@ -25,23 +25,26 @@ object Lunar {
         val d = dayOfMonth(year, month, day)
         return when (d) {
             1 -> "初一"
-            in 2..10 -> "初" + DIGITS[d - 2]
+            // 修：原实现三处整体错一位——2..10 取 DIGITS[d-2]（d=2 得「初一」、d=10 得「初九」）、
+            // 12..19 取 d-12、22..29 取 d-22；正确序号分别是 d-1 / d-11 / d-21
+            in 2..10 -> "初" + DIGITS[d - 1]  // 2→二 … 10→十
             11 -> "十一"
-            in 12..19 -> "十" + DIGITS[d - 12]
+            in 12..19 -> "十" + DIGITS[d - 11] // 12→二 … 19→九
             20 -> "二十"
             21 -> "廿一"
-            in 22..29 -> "廿" + DIGITS[d - 22]
+            in 22..29 -> "廿" + DIGITS[d - 21] // 22→二 … 29→九
             else -> "三十"
         }
     }
 
     /**
-     * 格子里的那行小字：初一显示月名（「冬月」），其余显示日名（「初五」）。
+     * 格子里的那行小字：初一显示月名（「冬月」「闰六月」），其余显示日名（「初五」）。
      * 这样一眼能看出一个农历月从哪天开始，比每天都要换算「今天几号」直观。
+     * 修：以前把「闰」前缀去掉了，闰六月初一和六月初一显示成同一个词。
      */
     fun cellLabel(year: Int, month: Int, day: Int): String {
         val d = dayOfMonth(year, month, day)
-        return if (d == 1) monthName(year, month, day).removePrefix("闰").let { if (it.length > 2) it.take(2) else it } else dayName(year, month, day)
+        return if (d == 1) monthName(year, month, day) else dayName(year, month, day)
     }
 
     private fun calendarOf(year: Int, month: Int, day: Int): ChineseCalendar {

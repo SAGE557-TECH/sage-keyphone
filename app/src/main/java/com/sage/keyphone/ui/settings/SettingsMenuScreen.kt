@@ -68,6 +68,8 @@ private fun settingCategorySummary(index: Int, ui: UiState): String = when (inde
     }
     // v1.3.2：常用联系人摘要——之前这里落到 else 直接显示版本号，看着像出了 bug
     9 -> if (ui.quickContacts.isEmpty()) "未设置" else "已设 ${ui.quickContacts.size} 个"
+    // v1.3.8：数据备份
+    10 -> "导出 / 导入"
     // 新增分类忘了补分支时给空串，不要拿版本号兜底：那会让人以为某项变成「v1.3.2」了
     else -> ""
 }

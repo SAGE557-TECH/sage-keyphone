@@ -65,6 +65,16 @@ object QuickContacts {
         return next.sortedBy { it.slot }
     }
 
+    /** 用备份内容整体替换（v1.3.8 导入）：同一位只留一个，槽位不合法的丢弃 */
+    fun replaceAll(context: Context, list: List<QuickContact>): List<QuickContact> {
+        val cleaned = list
+            .filter { it.slot in 1..SLOTS && it.number.isNotEmpty() }
+            .distinctBy { it.slot }
+            .sortedBy { it.slot }
+        save(context, cleaned)
+        return cleaned
+    }
+
     fun clear(context: Context, slot: Int): List<QuickContact> {
         val next = load(context).filter { it.slot != slot }
         save(context, next)

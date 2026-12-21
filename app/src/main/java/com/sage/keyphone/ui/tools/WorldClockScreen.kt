@@ -27,14 +27,19 @@ import com.sage.keyphone.ui.theme.ScreenDim
 import com.sage.keyphone.ui.theme.ScreenInk
 import kotlinx.coroutines.delay
 
-/** 世界时间：四城对照，30 秒刷新一次（分钟级显示足够） */
+/**
+ * 世界时间：四城对照。
+ * 修：原来固定 30 秒刷新，若 12:00:59 进来，显示的 12:00 会拖到 12:01:29 才变；
+ * 改为对齐到整分边界（每过一分钟立即刷新），分钟显示不再滞后。
+ */
 @Composable
 fun WorldClockScreen(ui: UiState) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
             now = System.currentTimeMillis()
-            delay(30_000L)
+            val wait = 60_000L - (System.currentTimeMillis() % 60_000L) + 40L
+            delay(wait)
         }
     }
     val times = worldTimes(now)

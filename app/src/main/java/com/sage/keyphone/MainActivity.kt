@@ -177,6 +177,18 @@ class MainActivity : ComponentActivity() {
             viewModel.onWallpaperPicked(uri)
         }
 
+    /** 数据备份导出（v1.3.8）：系统文件保存框选位置，文件名由 ViewModel 侧场景给出建议名 */
+    private val backupExportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+            viewModel.onBackupExportFile(uri)
+        }
+
+    /** 数据备份导入（v1.3.8）：任意文件都能选进来，格式由 BackupCodec 校验 */
+    private val backupImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            viewModel.onBackupImportFile(uri)
+        }
+
     /**
      * 按手机密度渲染（v1.3.0）。
      *
@@ -287,7 +299,15 @@ class MainActivity : ComponentActivity() {
                         requestCameraPermission = {
                             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                         },
-                        openWallpaperPicker = { wallpaperPickerLauncher.launch("image/*") }
+                        openWallpaperPicker = { wallpaperPickerLauncher.launch("image/*") },
+                        openBackupExport = {
+                            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+                                .format(java.util.Date())
+                            backupExportLauncher.launch("sage-backup-$stamp.json")
+                        },
+                        openBackupImport = {
+                            backupImportLauncher.launch(arrayOf("*/*"))
+                        }
                     )
                 } else {
                     FullScreenPermissionGuide(

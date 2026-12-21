@@ -37,9 +37,16 @@ data class CalcState(
     val isError: Boolean
         get() = display == CALC_ERROR_TEXT
 
+    /** 刚按完等号：结果是格式化出来的，不是用户正在输入的原始数字 */
+    private val justEvaluated: Boolean
+        get() = pendingOperator == null && expression.endsWith("=")
+
     fun digit(digit: Char): CalcState {
         if (!digit.isDigit()) return this
         if (isError) return CalcState().digit(digit)
+        // 修：算完 2+3=5 再按 4 以前会得到 54（把结果当成正在输入的数接着拼）。
+        // 结果只是展示值，按新数字就应该开始一次全新输入
+        if (justEvaluated) return CalcState().digit(digit)
         if (display.length >= CALC_MAX_INPUT) return this
         val base = if (display == "0") "" else display
         return copy(display = base + digit)
@@ -47,21 +54,34 @@ data class CalcState(
 
     fun dot(): CalcState {
         if (isError) return CalcState().dot()
+        if (justEvaluated) return CalcState().dot()
         if (display.contains('.')) return this
+        if (display.length >= CALC_MAX_INPUT) return this
         return copy(display = if (display.isEmpty()) "0." else display + ".")
     }
 
     /** 星号：在 + - × ÷ 之间循环；已有左操作数时先结算中间结果 */
     fun nextOperator(): CalcState {
         if (isError) return CalcState()
-        if (display.isEmpty()) return this
+        val pending = pendingOperator
+        // 修：选了运算符但还没输入第二个数时，再按星号以前直接 return this，
+        // 界面上写着「* 换运算符」却只能停在「+」，永远切不到 − × ÷。
+        // 正确行为：在 + - × ÷ 之间循环当前运算符
+        if (display.isEmpty()) {
+            if (pending == null) return this
+            val next = OPERATORS[(OPERATORS.indexOf(pending) + 1) % OPERATORS.size]
+            return copy(
+                expression = "${formatNumber(leftOperand ?: 0.0)} $next",
+                pendingOperator = next
+            )
+        }
         val value = display.toDoubleOrNull() ?: return this
-        val next = if (pendingOperator == null) {
+        val next = if (pending == null) {
             OPERATORS.first()
         } else {
-            OPERATORS[(OPERATORS.indexOf(pendingOperator) + 1) % OPERATORS.size]
+            OPERATORS[(OPERATORS.indexOf(pending) + 1) % OPERATORS.size]
         }
-        if (pendingOperator == null) {
+        if (pending == null) {
             return copy(
                 expression = "${formatNumber(value)} $next",
                 display = "",
@@ -69,7 +89,7 @@ data class CalcState(
                 leftOperand = value
             )
         }
-        val partial = calculate(leftOperand ?: 0.0, value, pendingOperator) ?: return errorState()
+        val partial = calculate(leftOperand ?: 0.0, value, pending) ?: return errorState()
         return copy(
             expression = "${formatNumber(partial)} $next",
             display = "",
@@ -95,7 +115,12 @@ data class CalcState(
     fun backspace(): CalcState {
         if (isError) return CalcState()
         if (display.isEmpty()) return this
-        return copy(display = display.dropLast(1))
+        // 修：算完后按删除时把「=」的表达式一起清掉，否则只改了结果、表达式还留着
+        // 上一条式子，看起来像改了旧题；清掉后删出来的数当作新输入
+        return copy(
+            display = display.dropLast(1),
+            expression = if (justEvaluated) "" else expression
+        )
     }
 
     fun clear(): CalcState = CalcState()
@@ -173,8 +198,12 @@ object UnitConverter {
         return row[pair.coerceIn(0, row.lastIndex)].convert(input)
     }
 
-    /** 结果统一保留两位小数 */
-    fun formatResult(value: Double): String = String.format(Locale.US, "%.2f", value)
+    /** 结果统一保留两位小数（-0.00 规整成 0.00；NaN/Infinity 不会出现，但兜底不显示 "Infinity"） */
+    fun formatResult(value: Double): String {
+        if (value.isNaN() || value.isInfinite()) return "—"
+        val text = String.format(Locale.US, "%.2f", value)
+        return if (text == "-0.00") "0.00" else text
+    }
 }
 
 // ------------------------------------------------------------------ 世界时间

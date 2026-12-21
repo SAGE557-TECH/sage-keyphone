@@ -149,54 +149,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         }
         // SharedPreferences 首次读盘会碰文件，统一放 IO，读完再回填状态
         viewModelScope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                LoadedSnapshot(
-                    sound = settingsPrefs.getBoolean(KEY_SOUND, true),
-                    vibrate = settingsPrefs.getBoolean(KEY_VIBRATE, true),
-                    directDial = settingsPrefs.getBoolean(KEY_DIRECT_DIAL, false),
-                    uiScale = UiScale.fromName(settingsPrefs.getString(KEY_UI_SCALE, null)),
-                    profile = SceneProfile.values().firstOrNull {
-                        it.name == settingsPrefs.getString(KEY_PROFILE, null)
-                    } ?: SceneProfile.STANDARD,
-                    brightness = settingsPrefs.getInt(KEY_BRIGHTNESS, BRIGHTNESS_MAX),
-                    timeoutIndex = settingsPrefs.getInt(KEY_TIMEOUT, 1),
-                    powerSaving = false,
-                    wallpaperEnabled = settingsPrefs.getBoolean(KEY_WALLPAPER_ENABLED, true),
-                    appListLocked = settingsPrefs.getBoolean(KEY_APP_LIST_LOCKED, false),
-                    desktopLocked = settingsPrefs.getBoolean(KEY_DESKTOP_LOCKED, false),
-                    ringtoneCall = settingsPrefs.getInt(KEY_RING_CALL, 0),
-                    ringtoneSms = settingsPrefs.getInt(KEY_RING_SMS, 1),
-                    sentMessageCount = settingsPrefs.getInt(KEY_SENT_COUNT, 0),
-                    ttsEnabled = settingsPrefs.getBoolean(KEY_TTS, false),
-                    menuGridView = settingsPrefs.getBoolean(KEY_MENU_GRID, false),
-                    callLogs = repository.load()
-                )
-            }
-            // 壁纸要 stat 一下文件是否还在，放到 IO 里读，别在画界面前的主线程碰磁盘
-            val wallUri = withContext(Dispatchers.IO) { loadWallpaper() }
-            _ui.update {
-                it.copy(
-                    soundEnabled = loaded.sound,
-                    vibrateEnabled = loaded.vibrate,
-                    directDial = loaded.directDial,
-                    uiScale = loaded.uiScale,
-                    profile = loaded.profile,
-                    profileIndex = loaded.profile.ordinal,
-                    brightness = loaded.brightness.coerceIn(BRIGHTNESS_MIN, BRIGHTNESS_MAX),
-                    timeoutIndex = loaded.timeoutIndex.coerceIn(0, SCREEN_TIMEOUT_LABELS.size - 1),
-                    powerSaving = loaded.powerSaving,
-                    wallpaperEnabled = loaded.wallpaperEnabled,
-                    appListLocked = loaded.appListLocked,
-                    desktopLocked = loaded.desktopLocked,
-                    ringtoneCall = loaded.ringtoneCall.coerceIn(0, RINGTONE_NAMES.size - 1),
-                    ringtoneSms = loaded.ringtoneSms.coerceIn(0, RINGTONE_NAMES.size - 1),
-                    sentMessageCount = loaded.sentMessageCount,
-                    ttsEnabled = loaded.ttsEnabled,
-                    menuGridView = loaded.menuGridView,
-                    callLogs = loaded.callLogs,
-                    wallpaperUri = wallUri
-                )
-            }
+            applyLoadedSnapshot(readSnapshot(), loadWallpaperUri())
         }
 
         // 拼音反查表要扫七千多个 GB2312 汉字，只在后台建一次；
@@ -601,6 +554,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SETTINGS_NETWORK -> moveNetwork(step)
             Screen.SETTINGS_BATTERY -> moveBattery(step)
             Screen.SETTINGS_TTS -> moveTts(step)
+            Screen.SETTINGS_BACKUP -> moveBackup(step)
             Screen.FILE_MANAGER -> if (!moveFileMenu(step)) moveFile(step)
             Screen.APP_MORE -> moveMoreApp(step)
             // 桌面：3×3 九格四向移动（环绕）
@@ -790,6 +744,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SETTINGS_ACCESSIBILITY -> activateAccessibilityRow(_ui.value.accessibilityIndex)
             // 更新日志只读，中键没有动作
             Screen.SETTINGS_CHANGELOG -> Unit
+            // 数据备份：导出 / 导入
+            Screen.SETTINGS_BACKUP -> activateBackupRow()
             Screen.FILE_MANAGER -> if (confirmFileMenu()) Unit else openSelectedFile()
             Screen.APP_MORE -> openMoreApp(_ui.value.moreAppIndex)
             // 空格位：把光标那格变成「挑人」状态
@@ -940,6 +896,39 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             "CONTACTS" -> openContacts()
             "SMS_LIST" -> openSms()
             "CALL_LOG" -> openCallLog()
+            "BACKUP" -> _ui.update { it.copy(screen = Screen.SETTINGS_BACKUP, backupIndex = 0) }
+            "BACKUP_EXPORT_DEMO" -> {
+                // debug：把备份写到 filesDir/debug-backup.json（绕过系统文件选择器，验证收集与编码）
+                viewModelScope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val data = collectBackupData()
+                            val json = com.sage.keyphone.util.BackupCodec.encode(data, Changelog.currentVersion)
+                            java.io.File(getApplication<Application>().filesDir, "debug-backup.json")
+                                .writeText(json, Charsets.UTF_8)
+                            true
+                        }.getOrDefault(false)
+                    }
+                    showHint(if (ok) "debug-backup.json 已生成" else "导出demo失败", HINT_LONG_MS)
+                }
+            }
+            "BACKUP_IMPORT_DEMO" -> {
+                // debug：从 filesDir/debug-backup.json 导入（验证解码 + 覆盖写回 + 状态刷新）
+                viewModelScope.launch {
+                    val file = java.io.File(getApplication<Application>().filesDir, "debug-backup.json")
+                    val text = withContext(Dispatchers.IO) {
+                        runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+                    }
+                    if (text == null) {
+                        showHint("没有 debug-backup.json，先导出", HINT_LONG_MS)
+                        return@launch
+                    }
+                    val data = withContext(Dispatchers.IO) {
+                        runCatching { importBackupInternal(text) }.getOrNull()
+                    }
+                    finishImport(data)
+                }
+            }
             else -> showHint("未知界面：$name", HINT_LONG_MS)
         }
     }
@@ -1012,7 +1001,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.CALCULATOR -> calculatorClear()
             Screen.CALENDAR -> Unit
             Screen.NOTE_LIST -> startNewNote()
-            Screen.NOTE_EDIT -> _ui.update { it.copy(noteDraft = "") }
+            Screen.NOTE_EDIT -> {
+                // 修：只清了 noteDraft，拼音数字与候选没清，清空后屏幕仍显示上次打了一半的拼音
+                t9.reset()
+                clearPinyin()
+                _ui.update { it.copy(noteDraft = "") }
+            }
             Screen.STOPWATCH -> resetStopwatch()
             Screen.UNIT_CONVERTER -> converterClear()
             Screen.MUSIC_LIST, Screen.VIDEO_LIST, Screen.GALLERY_LIST ->
@@ -1170,7 +1164,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             Screen.SETTINGS_SOUND, Screen.SETTINGS_PROFILE, Screen.SETTINGS_DISPLAY,
             Screen.SETTINGS_NETWORK, Screen.SETTINGS_BATTERY, Screen.SETTINGS_TTS,
-            Screen.SETTINGS_ACCESSIBILITY, Screen.SETTINGS_CHANGELOG ->
+            Screen.SETTINGS_ACCESSIBILITY, Screen.SETTINGS_CHANGELOG, Screen.SETTINGS_BACKUP ->
                 _ui.update { it.copy(screen = Screen.SETTINGS) }
             // v1.2.0：存储与关于搬进设置，返回退回设置而不是主菜单
             Screen.STORAGE -> _ui.update { it.copy(screen = Screen.SETTINGS) }
@@ -1869,6 +1863,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             4 -> Screen.SETTINGS_BATTERY
             5 -> Screen.SETTINGS_TTS
             8 -> Screen.SETTINGS_ACCESSIBILITY
+            9 -> Screen.SETTINGS_QUICK
+            10 -> Screen.SETTINGS_BACKUP
             else -> Screen.SETTINGS_QUICK
         }
         _ui.update {
@@ -1880,6 +1876,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 networkIndex = if (target == Screen.SETTINGS_NETWORK) 0 else it.networkIndex,
                 batteryIndex = if (target == Screen.SETTINGS_BATTERY) 0 else it.batteryIndex,
                 ttsIndex = if (target == Screen.SETTINGS_TTS) 0 else it.ttsIndex,
+                backupIndex = if (target == Screen.SETTINGS_BACKUP) 0 else it.backupIndex,
                 accessibilityIndex = if (target == Screen.SETTINGS_ACCESSIBILITY) 0 else it.accessibilityIndex,
                 // 每次进更新日志都从最新版本的第一行开始，不记忆上次看到哪
                 changelogIndex = if (target == Screen.SETTINGS_CHANGELOG) 0 else it.changelogIndex,
@@ -3208,6 +3205,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 month += 12
                 year -= 1
             }
+            // 年份卡在 1900..2100：以前不设限，一直按上/下能从 2026 翻到公元 0 年
+            if (year !in CALENDAR_YEAR_MIN..CALENDAR_YEAR_MAX) return@update state
             state.copy(calendarYear = year, calendarMonth = month)
         }
     }
@@ -3290,6 +3289,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 noteRepository.add(Note(content, System.currentTimeMillis()))
             }
             t9.reset()
+            // 修：保存后只重置了多击状态，没清拼音缓冲——未选字的数字串会留到下一次编辑，
+            // 再进来输入时新数字直接接在旧串后面
+            clearPinyin()
             _ui.update {
                 it.copy(
                     notes = list,
@@ -3321,7 +3323,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------- 秒表
 
     private fun toggleStopwatch() {
-        val now = System.currentTimeMillis()
+        // 修：与界面一致改用 elapsedRealtime（单调时钟），改系统时间不会影响秒表
+        val now = android.os.SystemClock.elapsedRealtime()
         _ui.update { state ->
             if (state.stopwatchRunning) {
                 state.copy(
@@ -4285,6 +4288,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             state.screen == Screen.SETTINGS_DISPLAY || state.screen == Screen.SETTINGS_NETWORK ||
             state.screen == Screen.SETTINGS_BATTERY || state.screen == Screen.SETTINGS_TTS ||
             state.screen == Screen.SETTINGS_ACCESSIBILITY || state.screen == Screen.SETTINGS_CHANGELOG ||
+            state.screen == Screen.SETTINGS_BACKUP ||
             state.screen == Screen.SETTINGS_QUICK || state.screen == Screen.SETTINGS_QUICK_PICK
         ) {
             back()
@@ -5288,6 +5292,265 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------- 通知
 
     /** init 里一次性读出来的快照，避免在构造期多次改状态 */
+    // ---------------------------------------------------------------- 数据备份（v1.3.8）
+
+    private fun moveBackup(step: Int) {
+        _ui.update { it.copy(backupIndex = wrap(it.backupIndex + step, 2)) }
+    }
+
+    private fun activateBackupRow() {
+        when (_ui.value.backupIndex) {
+            0 -> _ui.update { it.copy(backupExportTick = it.backupExportTick + 1) }
+            else -> _ui.update { it.copy(backupImportTick = it.backupImportTick + 1) }
+        }
+    }
+
+    /** 系统保存位置选好了：把备份 JSON 写到用户选的 uri */
+    fun onBackupExportFile(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            val data = withContext(Dispatchers.IO) {
+                runCatching {
+                    val backup = collectBackupData()
+                    val json = com.sage.keyphone.util.BackupCodec.encode(backup, Changelog.currentVersion)
+                    val app = getApplication<Application>()
+                    val out = app.contentResolver.openOutputStream(uri, "wt") ?: error("打不开写入流")
+                    out.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                    backup
+                }.getOrNull()
+            }
+            if (data == null) {
+                showHint("导出失败，换个位置再试", HINT_LONG_MS)
+            } else {
+                showHint(
+                    "已导出：联系人${data.contacts.size} 笔记${data.notes.size} 通话${data.callHistory.size}",
+                    HINT_LONG_MS
+                )
+            }
+        }
+    }
+
+    /** 系统文件选好了：读备份、校验、覆盖导入 */
+    fun onBackupImportFile(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            val data = withContext(Dispatchers.IO) {
+                runCatching {
+                    val app = getApplication<Application>()
+                    val text = app.contentResolver.openInputStream(uri)?.use {
+                        readLimitedText(it, com.sage.keyphone.util.BackupCodec.MAX_TEXT_LENGTH)
+                    }
+                    if (text == null) null else importBackupInternal(text)
+                }.getOrNull()
+            }
+            finishImport(data)
+        }
+    }
+
+    /** 导入后统一收尾：提示 + 刷新界面状态（真机导入与 debug 后门共用） */
+    private suspend fun finishImport(data: com.sage.keyphone.util.BackupData?) {
+        if (data == null) {
+            showHint("备份文件无效或版本不支持，数据未改动", HINT_LONG_MS)
+            return
+        }
+        refreshAfterImport()
+        showHint(
+            "已导入：联系人${data.contacts.size} 笔记${data.notes.size} 通话${data.callHistory.size}",
+            HINT_LONG_MS
+        )
+    }
+
+    /** 收集全部可备份数据（调用方自己套 IO 线程，或直接用本方法的 withContext） */
+    private suspend fun collectBackupData(): com.sage.keyphone.util.BackupData {
+        val app = getApplication<Application>()
+        return withContext(Dispatchers.IO) {
+            val settings = LinkedHashMap<String, Any>()
+            settingsPrefs.all.forEach { (key, value) ->
+                when (value) {
+                    is Boolean, is Int, is Long, is Double, is String -> settings[key] = value
+                    is Float -> settings[key] = value.toDouble()
+                }
+            }
+            com.sage.keyphone.util.BackupData(
+                notes = noteRepository.getAll().map {
+                    com.sage.keyphone.util.BackupNote(it.content, it.timestamp)
+                },
+                contacts = localContacts.all().map {
+                    com.sage.keyphone.util.BackupContact(it.name, it.number)
+                },
+                quickContacts = com.sage.keyphone.util.QuickContacts.load(app).map {
+                    com.sage.keyphone.util.BackupQuickContact(it.slot, it.name, it.number)
+                },
+                callHistory = repository.load().map {
+                    com.sage.keyphone.util.BackupCall(it.number, it.timestamp, it.type)
+                },
+                desktop = com.sage.keyphone.util.DesktopStore.load(app).mapIndexedNotNull { index, slot ->
+                    if (slot == null) null else com.sage.keyphone.util.BackupSlot(
+                        index = index,
+                        kind = slot.kind,
+                        packageName = slot.packageName,
+                        label = slot.label,
+                        intentUri = slot.intentUri,
+                        shortcutId = slot.shortcutId,
+                        iconFile = slot.iconFile
+                    )
+                },
+                pinnedApps = com.sage.keyphone.util.PinnedApps.load(app),
+                settings = settings,
+                shortcutIgnored = com.sage.keyphone.util.ShortcutKit.ignoredKeys(app)
+            )
+        }
+    }
+
+    /** 把备份内容写回各仓库（调用方需在 IO 线程） */
+    private suspend fun applyBackupData(data: com.sage.keyphone.util.BackupData) {
+        val app = getApplication<Application>()
+        // 设置：整体替换 retrophone_settings（备份是全量的，缺的键回到默认）
+        val editor = settingsPrefs.edit().clear()
+        data.settings.forEach { (key, value) ->
+            when (value) {
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is Double -> editor.putFloat(key, value.toFloat())
+                is Float -> editor.putFloat(key, value)
+                is String -> editor.putString(key, value)
+            }
+        }
+        editor.apply()
+
+        noteRepository.replaceAll(data.notes.map { Note(it.content, it.timestamp) })
+        repository.replaceAll(data.callHistory.map { CallRecord(it.number, it.timestamp, it.type) })
+        com.sage.keyphone.util.QuickContacts.replaceAll(
+            app,
+            data.quickContacts.map {
+                com.sage.keyphone.util.QuickContact(it.slot, it.name, it.number)
+            }
+        )
+        val slots = MutableList<com.sage.keyphone.util.DesktopSlot?>(
+            com.sage.keyphone.util.DesktopStore.SIZE
+        ) { null }
+        data.desktop.forEach { slot ->
+            if (slot.index in 0 until com.sage.keyphone.util.DesktopStore.SIZE) {
+                slots[slot.index] = com.sage.keyphone.util.DesktopSlot(
+                    kind = slot.kind,
+                    packageName = slot.packageName,
+                    label = slot.label,
+                    intentUri = slot.intentUri,
+                    shortcutId = slot.shortcutId,
+                    iconFile = slot.iconFile
+                )
+            }
+        }
+        com.sage.keyphone.util.DesktopStore.save(app, slots)
+        com.sage.keyphone.util.PinnedApps.save(
+            app,
+            data.pinnedApps.distinct().take(com.sage.keyphone.util.PinnedApps.MAX)
+        )
+        com.sage.keyphone.util.ShortcutKit.replaceIgnored(app, data.shortcutIgnored)
+
+        // 本地联系人：先清后插
+        localContacts.clear()
+        data.contacts.forEach { localContacts.add(it.name, it.number) }
+    }
+
+    /** 解析 + 写回（调用方需在 IO 线程）；失败返回 null */
+    private suspend fun importBackupInternal(text: String): com.sage.keyphone.util.BackupData? {
+        val data = com.sage.keyphone.util.BackupCodec.decode(text) ?: return null
+        applyBackupData(data)
+        return data
+    }
+
+    /** 导入后把内存里的界面状态全部对齐磁盘上的新数据 */
+    private suspend fun refreshAfterImport() {
+        val app = getApplication<Application>()
+        applyLoadedSnapshot(readSnapshot(), loadWallpaperUri())
+        val notes = withContext(Dispatchers.IO) { noteRepository.getAll() }
+        val quick = withContext(Dispatchers.IO) { com.sage.keyphone.util.QuickContacts.load(app) }
+        val desktop = withContext(Dispatchers.IO) { com.sage.keyphone.util.DesktopStore.load(app) }
+        val pinned = withContext(Dispatchers.IO) { com.sage.keyphone.util.PinnedApps.load(app) }
+        _ui.update {
+            it.copy(
+                notes = notes,
+                quickContacts = quick,
+                desktopSlots = desktop,
+                pinnedPackages = pinned
+            )
+        }
+        TTSManager.setEnabled(app, _ui.value.ttsEnabled)
+    }
+
+    /** 带长度上限地读一个输入流（UTF-8）；超限返回 null，避免误选超大文件把内存吃满 */
+    private fun readLimitedText(input: java.io.InputStream, limit: Int): String? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > limit) return null
+            out.write(buf, 0, n)
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
+
+    // ---------------------------------------------------------------- 设置快照（init 与导入恢复共用）
+
+    /** 从 SharedPreferences / 仓库读一份设置快照 */
+    private suspend fun readSnapshot(): LoadedSnapshot = withContext(Dispatchers.IO) {
+        LoadedSnapshot(
+            sound = settingsPrefs.getBoolean(KEY_SOUND, true),
+            vibrate = settingsPrefs.getBoolean(KEY_VIBRATE, true),
+            directDial = settingsPrefs.getBoolean(KEY_DIRECT_DIAL, false),
+            uiScale = UiScale.fromName(settingsPrefs.getString(KEY_UI_SCALE, null)),
+            profile = SceneProfile.values().firstOrNull {
+                it.name == settingsPrefs.getString(KEY_PROFILE, null)
+            } ?: SceneProfile.STANDARD,
+            brightness = settingsPrefs.getInt(KEY_BRIGHTNESS, BRIGHTNESS_MAX),
+            timeoutIndex = settingsPrefs.getInt(KEY_TIMEOUT, 1),
+            powerSaving = false,
+            wallpaperEnabled = settingsPrefs.getBoolean(KEY_WALLPAPER_ENABLED, true),
+            appListLocked = settingsPrefs.getBoolean(KEY_APP_LIST_LOCKED, false),
+            desktopLocked = settingsPrefs.getBoolean(KEY_DESKTOP_LOCKED, false),
+            ringtoneCall = settingsPrefs.getInt(KEY_RING_CALL, 0),
+            ringtoneSms = settingsPrefs.getInt(KEY_RING_SMS, 1),
+            sentMessageCount = settingsPrefs.getInt(KEY_SENT_COUNT, 0),
+            ttsEnabled = settingsPrefs.getBoolean(KEY_TTS, false),
+            menuGridView = settingsPrefs.getBoolean(KEY_MENU_GRID, false),
+            callLogs = repository.load()
+        )
+    }
+
+    private suspend fun loadWallpaperUri(): String = withContext(Dispatchers.IO) { loadWallpaper() }
+
+    /** 把快照写进 UiState */
+    private fun applyLoadedSnapshot(loaded: LoadedSnapshot, wallUri: String) {
+        _ui.update {
+            it.copy(
+                soundEnabled = loaded.sound,
+                vibrateEnabled = loaded.vibrate,
+                directDial = loaded.directDial,
+                uiScale = loaded.uiScale,
+                profile = loaded.profile,
+                profileIndex = loaded.profile.ordinal,
+                brightness = loaded.brightness.coerceIn(BRIGHTNESS_MIN, BRIGHTNESS_MAX),
+                timeoutIndex = loaded.timeoutIndex.coerceIn(0, SCREEN_TIMEOUT_LABELS.size - 1),
+                powerSaving = loaded.powerSaving,
+                wallpaperEnabled = loaded.wallpaperEnabled,
+                appListLocked = loaded.appListLocked,
+                desktopLocked = loaded.desktopLocked,
+                ringtoneCall = loaded.ringtoneCall.coerceIn(0, RINGTONE_NAMES.size - 1),
+                ringtoneSms = loaded.ringtoneSms.coerceIn(0, RINGTONE_NAMES.size - 1),
+                sentMessageCount = loaded.sentMessageCount,
+                ttsEnabled = loaded.ttsEnabled,
+                menuGridView = loaded.menuGridView,
+                callLogs = loaded.callLogs,
+                wallpaperUri = wallUri
+            )
+        }
+    }
+
     private data class LoadedSnapshot(
         val sound: Boolean,
         val vibrate: Boolean,
@@ -5346,6 +5609,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         const val DELETE_ARM_MS = 4000L
         const val CONVERTER_MAX_LENGTH = 10
         const val WORLD_CITY_COUNT = 4
+        const val CALENDAR_YEAR_MIN = 1900
+        const val CALENDAR_YEAR_MAX = 2100
         /** 整点报时的检查间隔：20 秒足够卡进整点后那一分钟，也不费电 */
         const val HOUR_CHIME_STEP_MS = 20_000L
     }

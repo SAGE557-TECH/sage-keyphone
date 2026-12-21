@@ -40,6 +40,16 @@ class CallHistoryRepository(context: Context) {
         prefs.edit().remove(KEY_RECORDS).apply()
     }
 
+    /** 用备份内容整体替换（v1.3.8 导入）：去空号、去重、按时间倒序、截到上限 */
+    fun replaceAll(records: List<CallRecord>) {
+        val cleaned = records
+            .filter { it.number.isNotBlank() }
+            .distinctBy { it.number + "|" + it.timestamp + "|" + it.type }
+            .sortedByDescending { it.timestamp }
+            .take(MAX_CALL_RECORDS)
+        prefs.edit().putString(KEY_RECORDS, serialize(cleaned)).apply()
+    }
+
     private fun serialize(records: List<CallRecord>): String {
         val array = JSONArray()
         records.forEach { record ->

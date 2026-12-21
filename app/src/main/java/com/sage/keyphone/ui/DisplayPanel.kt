@@ -100,6 +100,7 @@ import com.sage.keyphone.ui.tools.DesktopScreen
 import com.sage.keyphone.ui.tools.NoteEditScreen
 import com.sage.keyphone.ui.about.AboutScreen
 import com.sage.keyphone.ui.settings.AccessibilitySettingsScreen
+import com.sage.keyphone.ui.settings.BackupScreen
 import com.sage.keyphone.ui.settings.BatterySettingsScreen
 import com.sage.keyphone.ui.settings.ChangelogScreen
 import com.sage.keyphone.ui.settings.DisplaySettingsScreen
@@ -248,6 +249,7 @@ private fun ScreenContent(
         // v1.2.0：语音播报总开关；存储与关于已从主菜单下沉到设置分类里
         Screen.SETTINGS_TTS -> TtsSettingsScreen(ui)
         Screen.SETTINGS_ACCESSIBILITY -> AccessibilitySettingsScreen(ui)
+        Screen.SETTINGS_BACKUP -> BackupScreen(ui)
         Screen.SETTINGS_CHANGELOG -> ChangelogScreen(ui)
         Screen.FILE_MANAGER -> FileManagerScreen(ui)
         Screen.STORAGE -> StorageScreen(ui)

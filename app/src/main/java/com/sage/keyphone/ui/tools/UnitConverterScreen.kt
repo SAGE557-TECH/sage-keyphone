@@ -31,7 +31,9 @@ fun UnitConverterScreen(ui: UiState) {
     val pair = ui.converterPair
     val label = UnitConverter.pairLabel(category, pair)
     val input = ui.converterInput.ifEmpty { "0" }
-    val value = ui.converterInput.toDoubleOrNull()
+    // 修：输入为空时上面显示的是「0」，结果却按空串解析成 null 显示「—」，自相矛盾。
+    // 统一用展示值（空=0）参与换算：空输入 → 0 → 0.00
+    val value = input.toDoubleOrNull()
     val result = if (value == null) {
         "—"
     } else {

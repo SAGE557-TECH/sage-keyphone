@@ -61,15 +61,16 @@ fun CalendarScreen(ui: UiState) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Mono("${year}年${month}月", lcdSp(12f), ScreenInk, FontWeight.Bold)
             Spacer(Modifier.weight(1f))
-            // 今天对应的农历，月份单独写清楚——之前只写「农历 冬月初六」，
-            // 小字又偏淡，用户反馈「农历没有体现几月份」
-            Mono(
+            // 顶部农历：看当月时显示今天的农历；翻到别的月份时不能还写「今天」的
+            // （以前的 bug：翻到去年 8 月，右上角仍显示今天的「农历冬月 初六」）。
+            // 其他月份显示「该月 1 号」的农历日期，随翻月一起变。
+            val lunarText = if (isThisMonth) {
                 "农历${Lunar.monthName(todayYear, todayMonth, todayDay)}" +
-                    " ${Lunar.dayName(todayYear, todayMonth, todayDay)}",
-                lcdSp(9.5f),
-                ScreenInk,
-                FontWeight.Bold
-            )
+                    " ${Lunar.dayName(todayYear, todayMonth, todayDay)}"
+            } else {
+                "农历${Lunar.monthName(year, month, 1)} ${Lunar.dayName(year, month, 1)}"
+            }
+            Mono(lunarText, lcdSp(9.5f), ScreenInk, FontWeight.Bold)
         }
         Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth()) {
