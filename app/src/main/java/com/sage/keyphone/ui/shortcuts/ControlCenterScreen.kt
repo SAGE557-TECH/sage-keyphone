@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.input.pointer.pointerInput
+import com.sage.keyphone.ui.LocalDisplayTouch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -46,6 +49,7 @@ import com.sage.keyphone.ui.theme.lcdSp
  */
 @Composable
 fun ControlCenterScreen(ui: UiState) {
+    val touch = LocalDisplayTouch.current
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -77,7 +81,8 @@ fun ControlCenterScreen(ui: UiState) {
                                 title = CONTROL_ROWS[index],
                                 value = valueOf(ui, index),
                                 selected = index == ui.controlIndex,
-                                enabled = available(ui, index)
+                                enabled = available(ui, index),
+                                onClick = { touch.onRowTap(index) }
                             )
                         }
                     }
@@ -94,7 +99,8 @@ private fun ControlCell(
     title: String,
     value: String,
     selected: Boolean,
-    enabled: Boolean
+    enabled: Boolean,
+    onClick: () -> Unit = {}
 ) {
     val textColor = when {
         selected -> ScreenLight
@@ -104,6 +110,7 @@ private fun ControlCell(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(title) { detectTapGestures(onTap = { onClick() }) }
             .background(if (selected) ScreenInk else Color.Transparent, RoundedCornerShape(6.dp))
             .border(
                 1.dp,

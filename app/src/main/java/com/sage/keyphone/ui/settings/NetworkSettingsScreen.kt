@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.sage.keyphone.logic.UiState
 import com.sage.keyphone.ui.ActionRow
+import com.sage.keyphone.ui.LocalDisplayTouch
 import com.sage.keyphone.ui.EvenList
 import com.sage.keyphone.ui.Mono
 import com.sage.keyphone.ui.ValueRow
@@ -27,6 +28,7 @@ import com.sage.keyphone.ui.theme.lcdSp
  */
 @Composable
 fun NetworkSettingsScreen(ui: UiState) {
+    val touch = LocalDisplayTouch.current
     val network = ui.network
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -72,8 +74,8 @@ fun NetworkSettingsScreen(ui: UiState) {
             }
         }
         // 两个按钮不参与均分，矮屏上文字才不会被上下裁掉
-        ActionRow("前往 Wi-Fi 设置", focused = ui.networkIndex == 4)
-        ActionRow("前往蓝牙设置", focused = ui.networkIndex == 5)
+        ActionRow("前往 Wi-Fi 设置", focused = ui.networkIndex == 4, onClick = { touch.onRowTap(4) })
+        ActionRow("前往蓝牙设置", focused = ui.networkIndex == 5, onClick = { touch.onRowTap(5) })
         Mono("开关请走下面的系统设置", lcdSp(8f), ScreenDim)
         Spacer(Modifier.height(2.dp))
     }

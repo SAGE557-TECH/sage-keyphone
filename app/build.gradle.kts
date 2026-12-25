@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
 
@@ -33,8 +34,8 @@ android {
         applicationId = "com.sage.keyphone"
         minSdk = 24
         targetSdk = 34
-        versionCode = 138
-        versionName = "1.3.8"
+        versionCode = 140
+        versionName = "1.4.0"
         // 只保留中英文资源，减小体积
         resourceConfigurations += listOf("zh", "en")
     }
@@ -84,10 +85,6 @@ android {
         buildConfig = true
     }
 
-    composeOptions {
-        kotlinCompilerExtensionVersion = libs.versions.composeCompiler.get()
-    }
-
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -110,6 +107,8 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons)
     implementation(libs.pinyin4j)
+    // v1.4.0：MIUIx 组件库（MIUI/HyperOS 风格 Compose 组件）
+    implementation(libs.miuix)
 
     // Room：本地数据库（runtime + ktx(Flow 扩展) + KSP 注解处理器）
     implementation(libs.androidx.room.runtime)

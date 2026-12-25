@@ -150,7 +150,13 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         // SharedPreferences 首次读盘会碰文件，统一放 IO，读完再回填状态
         viewModelScope.launch {
             applyLoadedSnapshot(readSnapshot(), loadWallpaperUri())
+            // v1.4.0：启动就读一次存储占用——设置页「存储」摘要不再先闪一个 0.0G，
+            // 等用户点进存储页才变成真值
+            refreshStorage()
         }
+
+        // v1.4.0：应用列表后台预热。首次点「我的应用」时列表已在内存里，不用再等扫描
+        ensureAppList()
 
         // 拼音反查表要扫七千多个 GB2312 汉字，只在后台建一次；
         // 建好之前用户可能已经按了数字，这里回填一次候选，界面不会空着。
@@ -269,6 +275,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             Screen.MUSIC_LIST -> if (digit.isDigit()) appendMusicQuery(digit)
             Screen.NOTE_EDIT -> typeText(digit)
+            // v1.4.0：搜索框同样用 T9 输入（长短按规则与记事本一致）
+            Screen.SEARCH -> typeText(digit)
             Screen.CALCULATOR -> when (digit) {
                 '#' -> calculatorDot()
                 '*' -> calculatorOperator()
@@ -286,7 +294,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     /** 长按 0：信息/记事本输入空格，拨号界面输入「+」 */
     fun onLongZero() {
         when (_ui.value.screen) {
-            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT -> typeText('0')
+            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT, Screen.SEARCH -> typeText('0')
             Screen.CALCULATOR -> calculatorDigit('0')
             Screen.UNIT_CONVERTER -> converterDigit('0')
             Screen.STANDBY -> _ui.update {
@@ -342,10 +350,11 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
     /** 正文只写当前界面的那个字段，避免在信息里输入却落到笔记草稿 */
     private fun setDraft(text: String) {
         _ui.update {
-            if (it.screen == Screen.NOTE_EDIT) {
-                it.copy(noteDraft = text)
-            } else {
-                it.copy(messageText = text)
+            when (it.screen) {
+                Screen.NOTE_EDIT -> it.copy(noteDraft = text)
+                // v1.4.0：搜索框独立字段，不与短信正文串
+                Screen.SEARCH -> it.copy(searchQuery = text.take(MAX_SEARCH_QUERY_LENGTH))
+                else -> it.copy(messageText = text)
             }
         }
     }
@@ -399,8 +408,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         t9.reset()
         _ui.update {
             it.copy(
-                messageText = if (it.screen == Screen.NOTE_EDIT) it.messageText else text,
+                messageText = if (it.screen == Screen.NOTE_EDIT || it.screen == Screen.SEARCH) it.messageText else text,
                 noteDraft = if (it.screen == Screen.NOTE_EDIT) text else it.noteDraft,
+                searchQuery = if (it.screen == Screen.SEARCH) text.take(MAX_SEARCH_QUERY_LENGTH) else it.searchQuery,
                 pinyinDigits = "",
                 candidates = emptyList(),
                 candidateIndex = 0,
@@ -415,8 +425,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         t9.reset()
         _ui.update {
             it.copy(
-                messageText = if (it.screen == Screen.NOTE_EDIT) it.messageText else text,
+                messageText = if (it.screen == Screen.NOTE_EDIT || it.screen == Screen.SEARCH) it.messageText else text,
                 noteDraft = if (it.screen == Screen.NOTE_EDIT) text else it.noteDraft,
+                searchQuery = if (it.screen == Screen.SEARCH) text.take(MAX_SEARCH_QUERY_LENGTH) else it.searchQuery,
                 pinyinDigits = "",
                 candidates = emptyList(),
                 candidateIndex = 0,
@@ -602,7 +613,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 else moveAbout(step)
             // 输入界面：上下键翻候选页
             Screen.SMS_LIST -> moveSms(step)
-            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT -> pageCandidate(step)
+            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT, Screen.SEARCH -> pageCandidate(step)
+            // 搜索页三行：引擎 / 输入框 / 搜索按钮，上下环绕
+            Screen.SEARCH -> _ui.update { it.copy(searchRow = wrap(it.searchRow + step, 3)) }
+            Screen.SEARCH_ENGINES -> _ui.update {
+                it.copy(searchEngineIndex = wrap(it.searchEngineIndex + step, SEARCH_ENGINES.size))
+            }
             else -> Unit
         }
     }
@@ -651,6 +667,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.GALLERY_VIEW -> shiftGallery(step)
             // 输入界面：左右键在候选字之间挪光标
             Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT -> moveCandidate(step)
+            // 搜索页：左右键直接换引擎（对触摸用户与键盘用户都是最顺手的一档）
+            Screen.SEARCH -> cycleSearchEngine(step)
             else -> Unit
         }
     }
@@ -800,7 +818,132 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 看图页左软键已留空（与中键同名）；动作只走中键/点图
             Screen.GALLERY_VIEW -> Unit
             Screen.WORLD_CLOCK, Screen.UNIT_CONVERTER -> Unit
+            // 搜索页：引擎行 → 选引擎；输入框/搜索按钮 → 搜
+            Screen.SEARCH -> confirmSearchRow()
+            Screen.SEARCH_ENGINES -> pickSearchEngine(_ui.value.searchEngineIndex)
         }
+    }
+
+    /**
+     * 显示区触摸点击（v1.4.0）：点中列表 / 格子第 [index] 项。
+     *
+     * 只负责把光标移到这一项，然后照常调用 [onConfirm]——和按下 OK 键走完全相同的执行链，
+     * 不另写一套「触摸版动作」，两边的行为不会分叉。没有行光标的界面（计算器、日历等）
+     * 直接忽略，避免点到一半误触确认。
+     */
+    fun onDisplayRowTap(index: Int) {
+        if (index < 0) return
+        val state = _ui.value
+        when (state.screen) {
+            Screen.MENU -> _ui.update { it.copy(menuIndex = index.coerceIn(0, MENU_ITEMS.size - 1)) }
+            Screen.SETTINGS -> _ui.update { it.copy(settingsIndex = index.coerceIn(0, SETTING_CATEGORIES.size - 1)) }
+            Screen.CONTROL_CENTER -> _ui.update { it.copy(controlIndex = index.coerceIn(0, CONTROL_ROWS.size - 1)) }
+            Screen.DESKTOP -> _ui.update {
+                it.copy(desktopIndex = index.coerceIn(0, com.sage.keyphone.util.DesktopStore.SIZE - 1))
+            }
+            Screen.DESKTOP_PICK -> _ui.update {
+                it.copy(desktopPickIndex = index.coerceIn(0, (it.desktopPickCandidates.size - 1).coerceAtLeast(0)))
+            }
+            Screen.APP_SHORTCUTS -> _ui.update {
+                it.copy(appShortcutIndex = index.coerceIn(0, (it.appShortcuts.size - 1).coerceAtLeast(0)))
+            }
+            Screen.SMS_LIST -> _ui.update {
+                it.copy(smsIndex = index.coerceIn(0, (it.smsConversations.size - 1).coerceAtLeast(0)))
+            }
+            // 通讯录：展开选项菜单时点的是菜单项，否则才是联系人
+            Screen.CONTACTS -> _ui.update {
+                if (it.contactMenuOpen) {
+                    it.copy(contactMenuIndex = index.coerceIn(0, 2))
+                } else {
+                    it.copy(contactIndex = index.coerceIn(0, (it.visibleContacts.size - 1).coerceAtLeast(0)))
+                }
+            }
+            Screen.CALL_LOG -> _ui.update {
+                it.copy(callLogIndex = index.coerceIn(0, (it.callLogs.size - 1).coerceAtLeast(0)))
+            }
+            // 我的应用：常用页是九格光标、全部页是列表光标
+            Screen.APP_LIST -> _ui.update {
+                if (it.appView == APP_VIEW_PINNED) {
+                    it.copy(pinIndex = index.coerceIn(0, (it.pinnedAppList.size - 1).coerceAtLeast(0)))
+                } else {
+                    it.copy(appIndex = index.coerceIn(0, (it.visibleAppList.size - 1).coerceAtLeast(0)))
+                }
+            }
+            Screen.APP_MORE -> _ui.update { it.copy(moreAppIndex = index.coerceIn(0, MORE_APPS.size - 1)) }
+            Screen.SETTINGS_SOUND -> _ui.update { it.copy(soundMenuIndex = index.coerceIn(0, SOUND_ROW_COUNT - 1)) }
+            Screen.SETTINGS_PROFILE -> _ui.update {
+                it.copy(profileIndex = index.coerceIn(0, SceneProfile.values().size - 1))
+            }
+            Screen.SETTINGS_NETWORK -> _ui.update { it.copy(networkIndex = index.coerceIn(0, NETWORK_ROW_COUNT - 1)) }
+            Screen.SETTINGS_BATTERY -> _ui.update { it.copy(batteryIndex = index.coerceIn(0, BATTERY_ROW_COUNT - 1)) }
+            Screen.SETTINGS_TTS -> _ui.update { it.copy(ttsIndex = index.coerceIn(0, 1)) }
+            Screen.SETTINGS_ACCESSIBILITY -> _ui.update {
+                it.copy(accessibilityIndex = index.coerceIn(0, ACCESSIBILITY_ROW_COUNT - 1))
+            }
+            Screen.SETTINGS_CHANGELOG -> _ui.update {
+                it.copy(changelogIndex = index.coerceIn(0, (Changelog.rows.size - 1).coerceAtLeast(0)))
+            }
+            Screen.SETTINGS_BACKUP -> _ui.update { it.copy(backupIndex = index.coerceIn(0, 1)) }
+            Screen.SETTINGS_DISPLAY -> _ui.update { it.copy(displayIndex = index.coerceIn(0, DISPLAY_ROW_COUNT - 1)) }
+            Screen.SETTINGS_QUICK -> _ui.update {
+                it.copy(quickSettingIndex = index.coerceIn(0, com.sage.keyphone.util.QuickContacts.SLOTS - 1))
+            }
+            Screen.SETTINGS_QUICK_PICK -> _ui.update {
+                it.copy(contactIndex = index.coerceIn(0, (it.quickPickCandidates.size - 1).coerceAtLeast(0)))
+            }
+            // 存储：前 5 行只选中不动作（onConfirm 对 0~4 是空操作），后两行是按钮
+            Screen.STORAGE -> _ui.update { it.copy(storageIndex = index.coerceIn(0, 6)) }
+            Screen.TOOLS -> _ui.update { it.copy(toolIndex = index.coerceIn(0, TOOL_ITEMS.size - 1)) }
+            Screen.NOTE_LIST -> _ui.update {
+                it.copy(noteIndex = index.coerceIn(0, (it.notes.size - 1).coerceAtLeast(0)))
+            }
+            Screen.GAMES -> _ui.update { it.copy(gameIndex = index.coerceIn(0, GAME_ITEMS.size - 1)) }
+            Screen.MEDIA -> _ui.update { it.copy(mediaIndex = index.coerceIn(0, MEDIA_ITEMS.size - 1)) }
+            Screen.MUSIC_LIST -> _ui.update {
+                it.copy(songIndex = index.coerceIn(0, (it.visibleMusic.size - 1).coerceAtLeast(0)))
+            }
+            Screen.VIDEO_LIST -> _ui.update {
+                it.copy(videoIndex = index.coerceIn(0, (it.videos.size - 1).coerceAtLeast(0)))
+            }
+            Screen.RECORDER_LIST -> _ui.update {
+                it.copy(recordingIndex = index.coerceIn(0, (it.recordings.size - 1).coerceAtLeast(0)))
+            }
+            Screen.GALLERY_LIST -> _ui.update {
+                if (it.galleryInFolder) {
+                    it.copy(galleryIndex = index.coerceIn(0, (it.galleryCount - 1).coerceAtLeast(0)))
+                } else {
+                    it.copy(galleryFolderIndex = index.coerceIn(0, (it.galleryFolders.size - 1).coerceAtLeast(0)))
+                }
+            }
+            Screen.FILE_MANAGER -> _ui.update {
+                if (it.fileMenuOpen) {
+                    it.copy(fileMenuIndex = index.coerceIn(0, FILE_MENU_ACTIONS.size - 1))
+                } else {
+                    it.copy(fileIndex = index.coerceIn(0, (it.fileEntries.size - 1).coerceAtLeast(0)))
+                }
+            }
+            // 搜索页三行（引擎 / 输入框 / 按钮）与引擎选择列表
+            Screen.SEARCH -> _ui.update { it.copy(searchRow = index.coerceIn(0, 2)) }
+            Screen.SEARCH_ENGINES -> _ui.update {
+                it.copy(searchEngineIndex = index.coerceIn(0, SEARCH_ENGINES.size - 1))
+            }
+            Screen.ABOUT -> {
+                when (state.aboutSection) {
+                    // 主页：选行后走进条目动作（进入日志/隐私/许可/分享等）
+                    0 -> _ui.update { it.copy(aboutIndex = index.coerceIn(0, ABOUT_ROW_COUNT - 1)) }
+                    // 更新日志分区：只移动光标，不触发确认（确认会退回主页）
+                    1 -> {
+                        _ui.update {
+                            it.copy(changelogIndex = index.coerceIn(0, (Changelog.rows.size - 1).coerceAtLeast(0)))
+                        }
+                        return
+                    }
+                    else -> return
+                }
+            }
+            else -> return
+        }
+        onConfirm()
     }
 
     /** 长按确认键：记事本列表删除；写短信切换收件人/正文焦点 */
@@ -828,6 +971,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             "ABOUT" -> openAbout()
             "FILE_MANAGER" -> openFileManager()
             "APP_MORE" -> _ui.update { it.copy(screen = Screen.APP_MORE, moreAppIndex = 0) }
+            "SEARCH" -> openSearch()
+            "SEARCH_ENGINES" -> openSearchEngines()
             "APP_LIST" -> loadInstalledApps()
             "CAMERA" -> requestCamera()
             "GALLERY_LIST" -> {
@@ -953,10 +1098,80 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 7 是「文件管理」，8 是「我的应用」；「存储」「关于」已下沉到设置里。
             7 -> openFileManager()
             8 -> loadInstalledApps()
-            // 9 是「更多应用」：外部网页 / 网盘入口，不占本机应用列表
-            9 -> _ui.update { it.copy(screen = Screen.APP_MORE, moreAppIndex = 0) }
+            // v1.4.0：9 是「搜索」（SAGE 搜索 Lite）
+            9 -> openSearch()
+            // 10 是「更多应用」：外部网页 / 网盘入口，不占本机应用列表
+            10 -> _ui.update { it.copy(screen = Screen.APP_MORE, moreAppIndex = 0) }
             else -> Unit
         }
+    }
+
+    // ---------------------------------------------------------------- 搜索（v1.4.0，SAGE 搜索 Lite）
+
+    /** 主菜单「搜索」入口：进去停在关键词输入行 */
+    private fun openSearch() {
+        t9.reset()
+        clearPinyin()
+        _ui.update { it.copy(screen = Screen.SEARCH, searchRow = 1) }
+    }
+
+    /** 左软键「引擎」/ 点引擎行：打开引擎选择列表，光标停在当前引擎上 */
+    private fun openSearchEngines() {
+        val current = SEARCH_ENGINES.indexOfFirst { it.key == _ui.value.searchEngineKey }
+        _ui.update {
+            it.copy(screen = Screen.SEARCH_ENGINES, searchEngineIndex = current.coerceAtLeast(0))
+        }
+    }
+
+    /** 引擎选择页确认 / 触摸：记下选择（落盘）并回到搜索页 */
+    private fun pickSearchEngine(index: Int) {
+        val engine = SEARCH_ENGINES.getOrNull(index) ?: return
+        settingsPrefs.edit().putString(KEY_SEARCH_ENGINE, engine.key).apply()
+        _ui.update {
+            it.copy(searchEngineKey = engine.key, screen = Screen.SEARCH, searchRow = 0)
+        }
+        showHint("搜索引擎：${engine.label}")
+    }
+
+    /** 搜索页左右键切换引擎（写入设置，下次进来仍是这个） */
+    private fun cycleSearchEngine(step: Int) {
+        val current = SEARCH_ENGINES.indexOfFirst { it.key == _ui.value.searchEngineKey }.coerceAtLeast(0)
+        val next = SEARCH_ENGINES[wrap(current + step, SEARCH_ENGINES.size)]
+        settingsPrefs.edit().putString(KEY_SEARCH_ENGINE, next.key).apply()
+        _ui.update { it.copy(searchEngineKey = next.key) }
+        showHint("搜索引擎：${next.label}")
+    }
+
+    /** 搜索页确认键：光标在引擎行去选引擎，在输入框 / 按钮上就执行搜索 */
+    private fun confirmSearchRow() {
+        if (_ui.value.searchRow == 0) openSearchEngines() else performSearch()
+    }
+
+    /** 按 lite.html 的逻辑拼出引擎搜索地址，交给系统浏览器打开（不中转、不内嵌 WebView） */
+    private fun performSearch() {
+        val state = _ui.value
+        val query = state.searchQuery.trim()
+        if (query.isEmpty()) {
+            showHint("先输入关键词", HINT_LONG_MS)
+            _ui.update { it.copy(searchRow = 1) }
+            return
+        }
+        val engine = state.currentSearchEngine
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(engine.urlFor(query)))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { getApplication<Application>().startActivity(intent) }.isSuccess) {
+            showHint("已交给浏览器：${engine.label}")
+        } else {
+            showHint("本机没有可用的浏览器", HINT_LONG_MS)
+        }
+    }
+
+    /** 搜索框的系统键盘 / 硬件键盘写回（经 TextActions 进来）；与 T9 输入共用 searchQuery */
+    fun onSearchQueryChange(text: String) {
+        val trimmed = text.take(MAX_SEARCH_QUERY_LENGTH)
+        t9.reset()
+        clearPinyin()
+        _ui.update { it.copy(searchQuery = trimmed, searchRow = 1) }
     }
 
     // ---------------------------------------------------------------- 软键
@@ -1027,6 +1242,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.VIDEO_PLAYER -> openVideoExternally()
             Screen.GALLERY_VIEW -> openGalleryInSystem()
             Screen.CAMERA -> toggleCameraMode()
+            // 搜索页左软键 = 换引擎；引擎选择页左软键 = 返回搜索
+            Screen.SEARCH -> openSearchEngines()
+            Screen.SEARCH_ENGINES -> back()
             else -> Unit
         }
     }
@@ -1067,6 +1285,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.DIAL -> deleteLastDigit()
             Screen.MESSAGE_COMPOSER -> if (_ui.value.smsRecipientFocused) recipientBackspace() else deleteDraftChar()
             Screen.NOTE_EDIT -> deleteDraftChar()
+            Screen.SEARCH -> deleteDraftChar()
             Screen.CALCULATOR -> calculatorBackspace()
             Screen.UNIT_CONVERTER -> converterBackspace()
             else -> back()
@@ -1092,6 +1311,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 clearPinyin()
                 showHint("已放弃编辑")
                 back()
+            }
+            // 搜索页长按右软键：清空关键词（短按只退一个字）
+            Screen.SEARCH -> {
+                t9.reset()
+                clearPinyin()
+                _ui.update { it.copy(searchQuery = "") }
             }
             else -> Unit
         }
@@ -1237,6 +1462,13 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 else _ui.update { it.copy(screen = Screen.MEDIA) }
             Screen.GALLERY_VIEW -> _ui.update { it.copy(screen = Screen.GALLERY_LIST) }
             Screen.CAMERA -> _ui.update { it.copy(screen = Screen.MEDIA) }
+            // 搜索：返回主菜单（保留关键词，下次进来还在）；引擎选择返回搜索页
+            Screen.SEARCH -> {
+                t9.reset()
+                clearPinyin()
+                _ui.update { it.copy(screen = Screen.MENU, searchRow = 1) }
+            }
+            Screen.SEARCH_ENGINES -> _ui.update { it.copy(screen = Screen.SEARCH) }
         }
     }
 
@@ -1678,6 +1910,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 settingsReturn = returnTo
             )
         }
+        // 每次进设置都重读存储：之前只在「存储」子页读过，设置首页的「可用 x.xG」一直停在初始 0.0G
+        refreshStorage()
     }
 
     private fun openStorage() {
@@ -4209,7 +4443,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun isTextEntryScreen(screen: Screen): Boolean = when (screen) {
         Screen.CONTACT_EDIT, Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT,
-        Screen.CONTACTS, Screen.APP_LIST, Screen.MUSIC_LIST -> true
+        Screen.CONTACTS, Screen.APP_LIST, Screen.MUSIC_LIST,
+        // v1.4.0：搜索页也在输入文字——红键先落字再退回主菜单，不直接回待机
+        Screen.SEARCH -> true
         else -> false
     }
 
@@ -4272,6 +4508,11 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (state.screen == Screen.FILE_MANAGER && state.fileMenuOpen) {
             _ui.update { it.copy(fileMenuOpen = false, fileDeleteArmed = false) }
+            return
+        }
+        // 引擎选择页：红键 / 系统返回退回搜索页
+        if (state.screen == Screen.SEARCH_ENGINES) {
+            back()
             return
         }
 
@@ -4840,43 +5081,55 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
      * 不先扫一遍就只剩微信两项可选。
      */
     private suspend fun scanInstalledApps(): List<AppInfo> = withContext(Dispatchers.IO) {
-        val pm = getApplication<Application>().packageManager
-        val self = getApplication<Application>().packageName
-        pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            .filter { app ->
-                app.packageName != self &&
-                    (app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0) &&
-                    (app.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0) &&
-                    runCatching { pm.getLaunchIntentForPackage(app.packageName) != null }.getOrDefault(false)
-            }
-            .map { app ->
-                val label = runCatching { pm.getApplicationLabel(app).toString() }
-                    .getOrDefault(app.packageName)
-                AppInfo(label, app.packageName, buildAppSearchIndex(label, app.packageName))
-            }
-            .sortedBy { it.label }
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val context = getApplication<Application>()
+        val pm = context.packageManager
+        val self = context.packageName
+        // 修（v1.4.0）：原来 getInstalledApplications(GET_META_DATA) 全量拉一遍，再对每个包
+        // 调 getLaunchIntentForPackage（一次 Binder 往返）+ 读 label。应用多时逐包 IPC 是主要瓶颈。
+        // 现在只做一次 queryIntentActivities(MAIN/LAUNCHER)：AndroidManifest 的 <queries> 已声明
+        // MAIN/LAUNCHER，包可见性不受限；返回的 ActivityInfo 自带 applicationInfo 与 label，
+        // 整个扫描只剩一次跨进程调用。
+        val launcherIntent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+            .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+        val resolved = runCatching { pm.queryIntentActivities(launcherIntent, 0) }.getOrDefault(emptyList())
+        val seen = HashSet<String>(resolved.size)
+        val result = ArrayList<AppInfo>(resolved.size)
+        for (ri in resolved) {
+            val ai = ri.activityInfo ?: continue
+            val pkg = ai.packageName
+            if (pkg == self || !seen.add(pkg)) continue
+            val appInfo = ai.applicationInfo ?: continue
+            // 与原过滤条件一致：只要第三方应用（系统预装、系统应用更新包都不算）
+            if (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0) continue
+            if (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0) continue
+            val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg)
+            result += AppInfo(label, pkg, buildAppSearchIndex(label, pkg))
+        }
+        result.sortBy { it.label }
+        android.util.Log.d(
+            "SagePerf",
+            "scanInstalledApps: ${result.size} apps in ${android.os.SystemClock.elapsedRealtime() - startedAt}ms"
+        )
+        result
     }
 
-    private fun loadInstalledApps() {
-        _ui.update {
-            it.copy(
-                appListLoading = true,
-                screen = Screen.APP_LIST,
-                appIndex = 0,
-                pinIndex = 0,
-                appQuery = "",
-                pinnedPackages = PinnedApps.load(getApplication()),
-                // 常用页有内容才默认停在常用页；一个都没置顶时直接进全部页，
-                // 否则老人打开就是一片空白，会以为应用没了
-                appView = if (PinnedApps.load(getApplication()).isEmpty()) {
-                    APP_VIEW_ALL
-                } else {
-                    APP_VIEW_PINNED
-                }
-            )
-        }
-        viewModelScope.launch {
+
+    /** 上次扫描完成的单调时刻；用来判断内存里的应用表是否还新鲜（v1.4.0） */
+    private var appScanAt = 0L
+
+    /** 正在跑的扫描任务：初始化预热与进入「我的应用」撞在一起时只扫一遍 */
+    private var appScanJob: Job? = null
+
+    /**
+     * 后台扫描已安装应用并回填状态（启动预热 / 进「我的应用」共用）。
+     * 同一时刻只允许一个任务在跑：以前初始化预热和用户点进「我的应用」并发时会各扫一遍。
+     */
+    private fun ensureAppList() {
+        if (appScanJob?.isActive == true) return
+        appScanJob = viewModelScope.launch {
             val apps = scanInstalledApps()
+            appScanAt = android.os.SystemClock.elapsedRealtime()
             // 置顶表里可能有已经卸掉的应用，用本次扫描结果过滤并回写，
             // 避免常用区留一个点不开的空位
             val installed = apps.mapTo(HashSet()) { it.packageName }
@@ -4887,10 +5140,39 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     appList = apps,
                     appListLoading = false,
                     pinnedPackages = cleaned,
-                    pinIndex = it.pinIndex.coerceIn(0, (cleaned.size - 1).coerceAtLeast(0))
+                    pinIndex = it.pinIndex.coerceIn(0, (cleaned.size - 1).coerceAtLeast(0)),
+                    appIndex = if (it.appQuery.isEmpty()) {
+                        it.appIndex.coerceIn(0, (apps.size - 1).coerceAtLeast(0))
+                    } else {
+                        it.appIndex
+                    }
                 )
             }
         }
+    }
+
+    private fun loadInstalledApps() {
+        val pinned = PinnedApps.load(getApplication())
+        val hasCache = _ui.value.appList.isNotEmpty()
+        _ui.update {
+            it.copy(
+                // v1.4.0：有缓存就直接展示列表，不再每次进界面都先闪「读取中」；
+                // 没有缓存（首次/刚清理过）才显示加载态
+                appListLoading = !hasCache,
+                screen = Screen.APP_LIST,
+                appIndex = 0,
+                pinIndex = 0,
+                appQuery = "",
+                pinnedPackages = pinned,
+                // 常用页有内容才默认停在常用页；一个都没置顶时直接进全部页，
+                // 否则老人打开就是一片空白，会以为应用没了
+                appView = if (pinned.isEmpty()) APP_VIEW_ALL else APP_VIEW_PINNED
+            )
+        }
+        // 缓存 30 秒内有效：这段时间重复进出不重扫；过期或有新装的包再后台刷新
+        val fresh = hasCache &&
+            android.os.SystemClock.elapsedRealtime() - appScanAt in 0 until APP_SCAN_TTL_MS
+        if (!fresh) ensureAppList()
     }
 
     /** 应用名的 T9 索引：中文走拼音数字，英文名按字母映射，再拼上包名 */
@@ -4963,13 +5245,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             // 没进过「我的应用」时 appList 还是空表 → 挑内容页只剩微信两项可挑。
-            // 这里补一次扫描（后台加载，不挡界面）
-            if (state.appList.isEmpty()) {
-                viewModelScope.launch {
-                    val apps = scanInstalledApps()
-                    _ui.update { it.copy(appList = apps) }
-                }
-            }
+            // 这里补一次扫描（后台加载，不挡界面）；已预热过就是空操作
+            if (state.appList.isEmpty()) ensureAppList()
             return
         }
         _ui.update { it.copy(desktopIndex = index) }
@@ -5518,6 +5795,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             sentMessageCount = settingsPrefs.getInt(KEY_SENT_COUNT, 0),
             ttsEnabled = settingsPrefs.getBoolean(KEY_TTS, false),
             menuGridView = settingsPrefs.getBoolean(KEY_MENU_GRID, false),
+            searchEngine = settingsPrefs.getString(KEY_SEARCH_ENGINE, null) ?: DEFAULT_SEARCH_ENGINE,
             callLogs = repository.load()
         )
     }
@@ -5545,6 +5823,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 sentMessageCount = loaded.sentMessageCount,
                 ttsEnabled = loaded.ttsEnabled,
                 menuGridView = loaded.menuGridView,
+                searchEngineKey = loaded.searchEngine,
                 callLogs = loaded.callLogs,
                 wallpaperUri = wallUri
             )
@@ -5568,6 +5847,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val sentMessageCount: Int,
         val ttsEnabled: Boolean,
         val menuGridView: Boolean,
+        val searchEngine: String,
         val callLogs: List<CallRecord>
     )
 
@@ -5597,6 +5877,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         /** v1.2.0：语音播报总开关（与引导页共用 PermissionManager.KEY_TTS_ENABLED 的同一个值） */
         const val KEY_TTS = "tts_enabled"
         const val KEY_MENU_GRID = "menu_grid_view"
+        /** v1.4.0：搜索 Lite 的默认搜索引擎 key（对应 lite.html 的 localStorage sage_lite_engine） */
+        const val KEY_SEARCH_ENGINE = "search_engine"
         const val HINT_MS = 1600L
         /** 需要用户读完的提示：权限缺失、功能不可用这类，留长一点 */
         const val HINT_LONG_MS = 2600L
@@ -5611,6 +5893,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         const val WORLD_CITY_COUNT = 4
         const val CALENDAR_YEAR_MIN = 1900
         const val CALENDAR_YEAR_MAX = 2100
+
+        /** 应用列表内存缓存有效时长：30 秒内重复打开「我的应用」直接复用，不重扫（v1.4.0） */
+        private const val APP_SCAN_TTL_MS = 30_000L
         /** 整点报时的检查间隔：20 秒足够卡进整点后那一分钟，也不费电 */
         const val HOUR_CHIME_STEP_MS = 20_000L
     }

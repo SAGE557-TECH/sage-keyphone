@@ -29,6 +29,7 @@ import com.sage.keyphone.logic.UiState
 import com.sage.keyphone.ui.AppIcon
 import com.sage.keyphone.ui.LcdList
 import com.sage.keyphone.ui.ListRow
+import com.sage.keyphone.ui.LocalDisplayTouch
 import com.sage.keyphone.ui.Mono
 import com.sage.keyphone.ui.theme.ScreenDim
 import com.sage.keyphone.ui.theme.ScreenInk
@@ -48,6 +49,7 @@ import com.sage.keyphone.util.DesktopSlot
  */
 @Composable
 fun DesktopScreen(ui: UiState, onDesktopLongPress: (String) -> Unit = {}) {
+    val touch = LocalDisplayTouch.current
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -77,6 +79,7 @@ fun DesktopScreen(ui: UiState, onDesktopLongPress: (String) -> Unit = {}) {
                             DesktopCell(
                                 slot = cellSlot,
                                 selected = index == ui.desktopIndex,
+                                onTap = { touch.onRowTap(index) },
                                 onLongPress = if (cellSlot?.kind == DesktopSlot.KIND_APP) {
                                     { onDesktopLongPress(cellSlot.packageName) }
                                 } else null
@@ -90,7 +93,12 @@ fun DesktopScreen(ui: UiState, onDesktopLongPress: (String) -> Unit = {}) {
 }
 
 @Composable
-private fun DesktopCell(slot: DesktopSlot?, selected: Boolean, onLongPress: (() -> Unit)? = null) {
+private fun DesktopCell(
+    slot: DesktopSlot?,
+    selected: Boolean,
+    onTap: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -100,9 +108,12 @@ private fun DesktopCell(slot: DesktopSlot?, selected: Boolean, onLongPress: (() 
                 if (selected) ScreenInk else ScreenInk.copy(alpha = 0.22f),
                 RoundedCornerShape(7.dp)
             )
-            // 触摸长按应用图标 → 该应用自己的快捷方式菜单（微信：扫一扫/收付款/二维码）
+            // 触摸：轻点 = 打开/添加（v1.4.0）；长按应用图标 → 该应用自己的快捷方式菜单
             .pointerInput(slot?.packageName, slot?.kind) {
-                detectTapGestures(onLongPress = { onLongPress?.invoke() })
+                detectTapGestures(
+                    onTap = { onTap?.invoke() },
+                    onLongPress = { onLongPress?.invoke() }
+                )
             }
             .padding(horizontal = 3.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

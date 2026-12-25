@@ -30,10 +30,17 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.scale
+import com.sage.keyphone.ui.theme.SageMiuixTheme
+import top.yukonga.miuix.kmp.basic.Switch
+// v1.4.0：屏内文字改用 MIUIx 的 Text（接口与本项目 Mono 一致，颜色/字号仍由调用方给）
+import top.yukonga.miuix.kmp.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -114,6 +121,8 @@ import com.sage.keyphone.ui.settings.TtsSettingsScreen
 import com.sage.keyphone.ui.file.FileManagerScreen
 import com.sage.keyphone.ui.messages.SmsDetailScreen
 import com.sage.keyphone.ui.messages.SmsListScreen
+import com.sage.keyphone.ui.search.SearchEnginesScreen
+import com.sage.keyphone.ui.search.SearchScreen
 import com.sage.keyphone.ui.shortcuts.ControlCenterScreen
 import com.sage.keyphone.ui.storage.StorageScreen
 import com.sage.keyphone.ui.tools.NoteListScreen
@@ -167,6 +176,9 @@ fun DisplayPanel(
             // 8 + 内边距 10 = 18dp（边框画在 padding 内侧，不额外占位），与键盘 SideInset 对齐
             .padding(horizontal = 8.dp, vertical = 10.dp)
     ) {
+        // v1.4.0：显示区统一套 MIUIx 主题（颜色映射到液晶屏配色），
+        // 屏内的 Switch / TextField / Button 等 MIUIx 组件与原有 Mono 配色一致
+        SageMiuixTheme {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -193,6 +205,7 @@ fun DisplayPanel(
             HairLine()
             SoftKeyBar(ui.leftSoftLabel, ui.centerSoftLabel, ui.rightSoftLabel)
         }
+        }
     }
 }
 
@@ -217,6 +230,9 @@ private fun ScreenContent(
     when (ui.screen) {
         Screen.STANDBY -> StandbyContent(clock, ui)
         Screen.MENU -> MenuContent(ui)
+        // v1.4.0：搜索 Lite（"浏览器"）——选引擎 + 输入关键词 + 跳系统浏览器
+        Screen.SEARCH -> SearchScreen(ui, text.onSearchQuery)
+        Screen.SEARCH_ENGINES -> SearchEnginesScreen(ui)
         Screen.DIAL -> DialContent(ui.dialNumber)
         Screen.SMS_LIST -> SmsListScreen(ui)
         Screen.SMS_DETAIL -> SmsDetailScreen(ui)
@@ -469,8 +485,10 @@ private fun MenuGridContent(menuIndex: Int) {
             Mono("${menuIndex + 1}/${MENU_ITEMS.size}", lcdSp(9f), ScreenDim)
         }
         Spacer(Modifier.height(2.dp))
+        val touch = LocalDisplayTouch.current
         MenuHeroCell(
             index = menuIndex,
+            onTap = { touch.onRowTap(menuIndex) },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
@@ -480,11 +498,12 @@ private fun MenuGridContent(menuIndex: Int) {
 
 /** 一屏一项的那一格：反色底 + 大图标 + 大字，按下 OK 就是进入 */
 @Composable
-private fun MenuHeroCell(index: Int, modifier: Modifier = Modifier) {
+private fun MenuHeroCell(index: Int, onTap: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .background(ScreenInk)
+            .pointerInput(index) { detectTapGestures(onTap = { onTap?.invoke() }) }
             .padding(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -523,7 +542,8 @@ private fun menuIcon(index: Int) = when (index) {
     6 -> Icons.Default.Settings
     7 -> Icons.Default.List
     8 -> Icons.Default.Menu       // 我的应用
-    else -> Icons.Default.Add     // 更多应用
+    9 -> Icons.Default.Search     // 搜索（v1.4.0）
+    else -> Icons.Default.Add     // 更多应用（v1.4.0 起下标 10）
 }
 
 @Composable
@@ -854,7 +874,12 @@ private fun PinGrid(ui: UiState) {
                             .padding(3.dp)
                     ) {
                         if (index < items.size) {
-                            PinCell(items[index], selected = index == ui.pinIndex)
+                            val touch = LocalDisplayTouch.current
+                            PinCell(
+                                items[index],
+                                selected = index == ui.pinIndex,
+                                onTap = { touch.onRowTap(index) }
+                            )
                         }
                     }
                 }
@@ -864,10 +889,11 @@ private fun PinGrid(ui: UiState) {
 }
 
 @Composable
-private fun PinCell(app: AppInfo, selected: Boolean) {
+private fun PinCell(app: AppInfo, selected: Boolean, onTap: (() -> Unit)? = null) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(app.packageName) { detectTapGestures(onTap = { onTap?.invoke() }) }
             .background(if (selected) ScreenInk else Color.Transparent, RoundedCornerShape(7.dp))
             .border(
                 1.dp,
@@ -984,9 +1010,19 @@ internal fun LcdList(
     }
     // clipToBounds 必须有：大字模式下列表经常要滚动，半行内容会滚到列表区域之上，
     // 不裁剪就会画到上面的标题/路径行上去（看起来像文字重叠）
+    val touch = LocalDisplayTouch.current
     Box(modifier.clipToBounds()) {
         LazyColumn(modifier = Modifier.fillMaxSize(), state = state) {
-            items(count = itemCount) { index -> item(index) }
+            items(count = itemCount) { index ->
+                // v1.4.0 触摸：点中某一项 = 把光标移到该项并按确认（走和实体键同一个 ViewModel 入口）
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(index, itemCount) {
+                            detectTapGestures(onTap = { touch.onRowTap(index) })
+                        }
+                ) { item(index) }
+            }
         }
         // 条目超出可视区时，在右缘画一条细指示条：
         // 半行显示是列表滚动的正常表现，有了指示条用户才知道下面还有内容
@@ -1027,6 +1063,7 @@ internal fun EvenList(
 ) {
     if (itemCount <= 0) return
     val lcdScale = LocalUiScale.current.lcd
+    val touch = LocalDisplayTouch.current
     val rowHeight = (12f * lcdScale * 2.1f + 2f).dp
     val density = LocalDensity.current
     val scroll = rememberScrollState()
@@ -1044,6 +1081,9 @@ internal fun EvenList(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .pointerInput(index, itemCount) {
+                                detectTapGestures(onTap = { touch.onRowTap(index) })
+                            }
                             .height(slotHeight),
                         contentAlignment = Alignment.CenterStart
                     ) {
@@ -1067,6 +1107,9 @@ internal fun EvenList(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .pointerInput(index, itemCount) {
+                                detectTapGestures(onTap = { touch.onRowTap(index) })
+                            }
                             .height(rowHeight),
                         contentAlignment = Alignment.CenterStart
                     ) {
@@ -1083,11 +1126,13 @@ internal fun EvenList(
 internal fun ActionRow(
     label: String,
     focused: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .pointerInput(label) { detectTapGestures(onTap = { onClick?.invoke() }) }
             .padding(vertical = 3.dp)
             .background(if (focused) ScreenInk else Color.Transparent, RoundedCornerShape(4.dp))
             .border(1.dp, ScreenInk, RoundedCornerShape(4.dp))
@@ -1156,7 +1201,12 @@ internal fun ValueRow(
     selected: Boolean,
     modifier: Modifier = Modifier,
     muted: Boolean = false,
-    dense: Boolean = false
+    dense: Boolean = false,
+    /** 非 null 时右侧显示 MIUIx Switch（替代文字值）：触摸开关与按 OK 走同一个动作 */
+    toggle: Boolean? = null,
+    onToggle: (() -> Unit)? = null,
+    /** Switch 是否可用（例如省电模式下振动被锁） */
+    toggleEnabled: Boolean = true
 ) {
     Row(
         modifier = modifier
@@ -1183,11 +1233,41 @@ internal fun ValueRow(
         )
         Spacer(Modifier.weight(1f))
         Spacer(Modifier.width(4.dp))
-        Mono(
-            text = value,
-            lcdSp(if (dense) 9.5f else 11f),
-            if (selected) ScreenLight else ScreenDim
-        )
+        if (toggle != null) {
+            // Switch 自身消耗点击（onCheckedChange → 同一个开关动作），
+            // 行级点击由 EvenList 的 pointerInput 转发，二选一不会重复触发
+            // 选中行是深色底（ScreenInk），Switch 的轨道/指针也是深色系，直接画会看不见；
+            // 选中时给它垫一层浅色胶囊底，两种状态都清楚
+            Box(
+                modifier = Modifier
+                    .then(
+                        if (selected) {
+                            Modifier
+                                .background(ScreenLight, RoundedCornerShape(50))
+                                .padding(horizontal = 4.dp, vertical = 3.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .scale(0.78f)
+            ) {
+                Switch(
+                    checked = toggle,
+                    onCheckedChange = if (toggleEnabled) {
+                        { onToggle?.invoke() }
+                    } else {
+                        null
+                    },
+                    enabled = toggleEnabled
+                )
+            }
+        } else {
+            Mono(
+                text = value,
+                lcdSp(if (dense) 9.5f else 11f),
+                if (selected) ScreenLight else ScreenDim
+            )
+        }
     }
 }
 
@@ -1232,34 +1312,35 @@ private fun HintLine(hint: String?) {
  */
 @Composable
 private fun SoftKeyBar(left: String, center: String, right: String) {
+    val touch = LocalDisplayTouch.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // v1.4.0 触摸：底部三个软键文字就是三颗实体软键的屏幕投影，点在字上等于按下对应软键
+        SoftKeyLabel(left, Modifier.weight(1f)) { touch.onSoftLeft() }
+        SoftKeyLabel(center, Modifier.weight(1f)) { touch.onConfirm() }
+        SoftKeyLabel(right, Modifier.weight(1f)) { touch.onSoftRight() }
+    }
+}
+
+/** 软键文字格：整格可点，纵向多留 4dp 命中区，老人手指更好按 */
+@Composable
+private fun SoftKeyLabel(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .pointerInput(text) { detectTapGestures(onTap = { onClick() }) }
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
         Mono(
-            text = left,
+            text = text,
             size = lcdSp(10.5f),
             color = ScreenInk,
             weight = FontWeight.Bold,
-            modifier = Modifier.weight(1f),
-            align = TextAlign.Center
-        )
-        Mono(
-            text = center,
-            size = lcdSp(10.5f),
-            color = ScreenInk,
-            weight = FontWeight.Bold,
-            modifier = Modifier.weight(1f),
-            align = TextAlign.Center
-        )
-        Mono(
-            text = right,
-            size = lcdSp(10.5f),
-            color = ScreenInk,
-            weight = FontWeight.Bold,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxWidth(),
             align = TextAlign.Center
         )
     }

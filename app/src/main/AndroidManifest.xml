@@ -2,6 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!--
+        v1.4.0：MIUIx 声明 minSdk 26，但它的 Android 产物只引用了 API 20 的 WindowInsets
+        （classes.jar 里没有任何 java.time / NotificationChannel / AdaptiveIcon 等 API 26+ 符号），
+        这里显式放行、保住 Android 7.0（API 24）支持。
+    -->
+    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp" />
+
     <!-- 拨号：默认只走 ACTION_DIAL；CALL_PHONE 仅供「直接拨号」开启后运行时申请 -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />

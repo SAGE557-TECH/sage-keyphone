@@ -26,6 +26,18 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.4.0",
+            date = "2026-12-25",
+            summary = "MIUIx 组件 · 显示区可触摸 · SAGE 搜索 Lite",
+            highlights = listOf(
+                "引入 MIUIx 组件库：显示区文字 / 开关 / 输入框 / 按钮换上 HyperOS 风格组件",
+                "显示区可触摸：列表行、九格、控制中心、桌面格、底部软键文字点一下就能用",
+                "新增「搜索」（SAGE 搜索 Lite）：7 个引擎可选，关键词交给系统浏览器直接搜",
+                "修复：设置里存储摘要初次显示 0.0G（改为启动即读，未读完显示「读取中」）",
+                "修复：我的应用加载慢（一次查询取代逐包 IPC，启动预热 + 缓存，打开即见）"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.3.8",
             date = "2026-12-21",
             summary = "数据备份导入导出 · 工具逻辑修复",

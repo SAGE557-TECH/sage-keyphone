@@ -20,6 +20,7 @@ import com.sage.keyphone.logic.BRIGHTNESS_MIN
 import com.sage.keyphone.logic.SCREEN_TIMEOUT_LABELS
 import com.sage.keyphone.logic.UiState
 import com.sage.keyphone.ui.EvenList
+import com.sage.keyphone.ui.LocalDisplayTouch
 import com.sage.keyphone.ui.ValueRow
 import com.sage.keyphone.ui.Mono
 import com.sage.keyphone.ui.theme.ScreenDim
@@ -32,6 +33,7 @@ import com.sage.keyphone.ui.theme.lcdSp
  */
 @Composable
 fun DisplaySettingsScreen(ui: UiState) {
+    val touch = LocalDisplayTouch.current
     Column(Modifier.fillMaxSize()) {
         Mono("显示设置", lcdSp(11f), ScreenDim)
         Spacer(Modifier.height(4.dp))
@@ -57,7 +59,9 @@ fun DisplaySettingsScreen(ui: UiState) {
                 // v1.3.3：壁纸显示开关放这里；关掉后主页按纯色渲染，已选的图不删
                 3 -> ValueRow(
                     "壁纸显示", if (ui.wallpaperEnabled) "开" else "关",
-                    ui.displayIndex == 3, modifier = slot
+                    ui.displayIndex == 3, modifier = slot,
+                    toggle = ui.wallpaperEnabled,
+                    onToggle = { touch.onRowTap(3) }
                 )
                 4 -> ValueRow(
                     "选择壁纸", if (ui.wallpaperUri.isEmpty()) "默认" else "已设置（OK 选图）",
@@ -66,11 +70,15 @@ fun DisplaySettingsScreen(ui: UiState) {
                 // v1.3.4：两处布局锁——锁上后我的应用不能置顶/取消，桌面不能删/加
                 5 -> ValueRow(
                     "常用页布局锁", if (ui.appListLocked) "已锁" else "未锁",
-                    ui.displayIndex == 5, modifier = slot
+                    ui.displayIndex == 5, modifier = slot,
+                    toggle = ui.appListLocked,
+                    onToggle = { touch.onRowTap(5) }
                 )
                 else -> ValueRow(
                     "桌面布局锁", if (ui.desktopLocked) "已锁" else "未锁",
-                    ui.displayIndex == 6, modifier = slot
+                    ui.displayIndex == 6, modifier = slot,
+                    toggle = ui.desktopLocked,
+                    onToggle = { touch.onRowTap(6) }
                 )
             }
         }

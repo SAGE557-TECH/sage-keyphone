@@ -11,6 +11,7 @@ import com.sage.keyphone.logic.RINGTONE_NAMES
 import com.sage.keyphone.logic.SOUND_ROW_COUNT
 import com.sage.keyphone.logic.UiState
 import com.sage.keyphone.ui.EvenList
+import com.sage.keyphone.ui.LocalDisplayTouch
 import com.sage.keyphone.ui.ValueRow
 import com.sage.keyphone.ui.Mono
 import com.sage.keyphone.ui.onOff
@@ -23,6 +24,7 @@ import com.sage.keyphone.ui.theme.lcdSp
  */
 @Composable
 fun SoundSettingsScreen(ui: UiState) {
+    val touch = LocalDisplayTouch.current
     Column(Modifier.fillMaxSize()) {
         Mono("声音与振动", lcdSp(11f), ScreenDim)
         Spacer(Modifier.height(4.dp))
@@ -33,7 +35,9 @@ fun SoundSettingsScreen(ui: UiState) {
         ) { index, slot ->
             when (index) {
                 0 -> ValueRow(
-                    "按键音", onOff(ui.soundEnabled), ui.soundMenuIndex == 0, modifier = slot
+                    "按键音", onOff(ui.soundEnabled), ui.soundMenuIndex == 0, modifier = slot,
+                    toggle = ui.soundEnabled,
+                    onToggle = { touch.onRowTap(0) }
                 )
                 // 省电模式强制关振动，标出来避免用户以为开关失灵
                 1 -> ValueRow(
@@ -41,7 +45,10 @@ fun SoundSettingsScreen(ui: UiState) {
                     value = if (ui.powerSaving) "省电中" else onOff(ui.vibrateEnabled),
                     selected = ui.soundMenuIndex == 1,
                     muted = ui.powerSaving,
-                    modifier = slot
+                    modifier = slot,
+                    toggle = ui.vibrateEnabled,
+                    onToggle = { touch.onRowTap(1) },
+                    toggleEnabled = !ui.powerSaving
                 )
                 2 -> ValueRow(
                     "电话铃声", RINGTONE_NAMES[ui.ringtoneCall] + " ◀▶",

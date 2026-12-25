@@ -18,5 +18,7 @@ data class TextActions(
     /** 写短信：收件人 */
     val onSmsRecipient: (String) -> Unit = {},
     /** 写短信 / 记事本：正文 */
-    val onDraft: (String) -> Unit = {}
+    val onDraft: (String) -> Unit = {},
+    /** v1.4.0：搜索 Lite 的关键词框 */
+    val onSearchQuery: (String) -> Unit = {}
 )

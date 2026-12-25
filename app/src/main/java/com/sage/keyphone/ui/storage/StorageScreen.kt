@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.sage.keyphone.logic.UiState
 import com.sage.keyphone.ui.ActionRow
 import com.sage.keyphone.ui.EvenList
+import com.sage.keyphone.ui.LocalDisplayTouch
 import com.sage.keyphone.ui.Mono
 import com.sage.keyphone.ui.ValueRow
 import com.sage.keyphone.ui.theme.ScreenDim
@@ -33,6 +34,7 @@ import java.util.Locale
 fun StorageScreen(ui: UiState) {
     val storage = ui.storage
     val ready = storage.totalBytes > 0L
+    val touch = LocalDisplayTouch.current
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -59,10 +61,12 @@ fun StorageScreen(ui: UiState) {
             modifier = Modifier.weight(1f)
         ) { index, slot ->
             val selected = index == ui.storageIndex
+            // 数据还没读完时不要显示 0 B / 0.0 GB，那看起来像「磁盘空了」；统一显示省略号
+            val pending = "…"
             when (index) {
-                0 -> ValueRow("总容量", formatSize(storage.totalBytes), selected, modifier = slot)
-                1 -> ValueRow("可用", formatSize(storage.availableBytes), selected, modifier = slot)
-                2 -> ValueRow("已用", formatSize(storage.usedBytes), selected, modifier = slot)
+                0 -> ValueRow("总容量", if (ready) formatSize(storage.totalBytes) else pending, selected, modifier = slot)
+                1 -> ValueRow("可用", if (ready) formatSize(storage.availableBytes) else pending, selected, modifier = slot)
+                2 -> ValueRow("已用", if (ready) formatSize(storage.usedBytes) else pending, selected, modifier = slot)
                 3 -> ValueRow("安装包", formatSize(storage.apkBytes), selected, modifier = slot)
                 else -> ValueRow(
                     "App 数据",
@@ -72,8 +76,8 @@ fun StorageScreen(ui: UiState) {
                 )
             }
         }
-        ActionRow("清空通话记录", focused = ui.storageIndex == 5)
-        ActionRow("清理缓存", focused = ui.storageIndex == 6)
+        ActionRow("清空通话记录", focused = ui.storageIndex == 5, onClick = { touch.onRowTap(5) })
+        ActionRow("清理缓存", focused = ui.storageIndex == 6, onClick = { touch.onRowTap(6) })
     }
 }
 

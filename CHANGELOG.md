@@ -21,6 +21,44 @@
 | 2026-12-14 ~ 12-17 | 公开迭代 v1.3.0 → v1.3.7 | 控制中心 5 档；常用应用 3×3；日历农历；桌面接「添加到桌面」；闹钟系统清单；代码评审 4 处补丁 | 87 文件 / 19,516 行 |
 | 2026-12-17 | v1.x 封档 → `v2.0` 分支 | 终版 v1.3.7（归档 tag `v1.x-final`）；v2.0.0-alpha1 仅支持 Android 9+ | 87 文件 / 19,461 行 |
 
+## [v1.4.0] - 2026-12-25 — MIUIx 组件库、显示区触摸、SAGE 搜索 Lite、存储/应用列表修复
+
+`versionName = 1.4.0`、`versionCode = 140`。
+
+### 新增 · 引入 MIUIx 组件库
+
+- 依赖 `top.yukonga.miuix.kmp:miuix:0.2.9`（与 Compose 1.7 / Kotlin 2.0 对齐的稳定线；0.9.x 需要 Kotlin 2.3+ / Compose 1.10+，不匹配当前工具链）。
+- 工具链：Kotlin 1.9.24 → **2.0.21**，Compose 编译器改用 Kotlin 插件 `org.jetbrains.kotlin.plugin.compose`（原 `composeOptions.kotlinCompilerExtensionVersion` 删除），KSP 同步 2.0.21-1.0.28。
+- `ui/theme/SageMiuix.kt`：把液晶屏配色映射到 MIUIx 的 `lightColorScheme`，显示区统一包一层 `MiuixTheme`。
+- 落地组件：显示区文字 `Mono` 改用 MIUIx `Text`；开关行（壁纸显示 / 布局锁 / 按键音 / 振动 / 语音播报）右侧为 MIUIx `Switch`；搜索页用 `Card` + `TextField` + `Button`。
+- MIUIx AAR 声明 minSdk 26，但字节码只引用 API 20 的 `WindowInsets`：Manifest 用 `tools:overrideLibrary` 放行，保住 Android 7.0 支持；release 增量约 +19 KB（4.87 → 4.89 MB）。
+
+### 新增 · 显示区可触摸
+
+- `ui/DisplayTouch.kt`：`DisplayTouch` + `LocalDisplayTouch`（CompositionLocal），只持有 4 个回调（行点击 / 三个软键），不直接依赖 ViewModel。
+- `PhoneViewModel.onDisplayRowTap(index)`：点中第 index 行/格 → 把光标移到该行 → 调 `onConfirm()`，与实体 OK 键共用同一条执行链；所有带行光标的界面逐一覆盖（主菜单、设置、工具、我的应用、桌面、控制中心、搜索、文件、图库等），无行光标的界面（计算器、日历等）忽略。
+- 接点击的位置：`LcdList` / `EvenList` 每一项、主菜单大图标格、`PinGrid` 九格、控制中心 4×2 方格、桌面九格（保留长按快捷方式）、`ActionRow`（存储 / 网络页按钮）、底部三个软键文字（选项 / OK / 返回）。
+- 桌面布局锁、常用页锁在触摸路径上同样生效（走原有 ViewModel 检查）。
+
+### 新增 · 搜索（SAGE 搜索 Lite）
+
+- 逻辑照 `lite.html` 重写为 Kotlin：`logic/SearchEngines.kt`（7 个引擎、各自参数名、`urlFor(query)` 用 UTF-8 编码并转 `%20`）。
+- 主菜单新增第 10 项「搜索」（插在「我的应用」「更多应用」之间，`MENU_MORE_INDEX` 9 → 10）。
+- `ui/search/SearchScreen.kt`：`Card` 里三行（引擎行 / MIUIx `TextField` 关键词 / `Button` 搜索），
+  `SearchEnginesScreen` 单选引擎；引擎选择写入 `search_engine` 持久化。
+- 按键：上下在 引擎 / 输入框 / 搜索 三行移动，左右直接换引擎，OK 确认，左软键「引擎」，右软键「退格」（长按清空），
+  数字键走 T9（拼音候选 / 多击），系统键盘也可输入；红键 / 系统返回退回主菜单。
+- 执行：`ACTION_VIEW` 打开 `https://…/search?param=关键词`，交给系统浏览器；没有浏览器时提示「本机没有可用的浏览器」。
+
+### 修复
+
+- **设置 → 存储摘要初次显示 0.0G**：`ui.storage` 初始全 0，且只在进「存储」子页才读。现在启动完成即读一次、每次进设置重读；
+  未读完时设置摘要显示「读取中」，存储页值显示「…」，不再出现 0 B / 0.00 GB。
+- **「我的应用」加载慢**：`scanInstalledApps` 从「`getInstalledApplications(GET_META_DATA)` 全量 + 逐包 `getLaunchIntentForPackage`（每包一次 Binder 往返）」
+  改为一次 `queryIntentActivities(MAIN/LAUNCHER)`（`<queries>` 已声明，可见性不受限），过滤与排序规则不变；
+  启动后台预热、打开「我的应用」先用内存缓存（30 秒 TTL，过期后台刷新）、初始化与进入界面并发时只跑一个扫描任务；
+  加 `SagePerf` 耗时日志（模拟器 1 个应用：冷启动首扫 181 ms，缓存过期后重扫 1 ms）。
+
 ## [v1.3.8] - 2026-12-21 — 数据备份导入导出 · 工具逻辑修复
 
 `versionName = 1.3.8`、`versionCode = 138`。v1.x 恢复开发后的第一个版本。

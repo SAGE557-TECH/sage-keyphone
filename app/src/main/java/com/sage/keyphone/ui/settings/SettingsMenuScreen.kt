@@ -56,8 +56,14 @@ private fun settingCategorySummary(index: Int, ui: UiState): String = when (inde
     5 -> onOff(ui.ttsEnabled)
     // 存储与关于从主菜单下沉到这里，摘要仍然直接给最有用的那一项
     6 -> {
-        val freeGb = ui.storage.availableBytes / 1024.0 / 1024.0 / 1024.0
-        "可用 " + String.format(java.util.Locale.US, "%.1fG", freeGb)
+        // v1.4.0 修复：ui.storage 初始全 0，没读过就显示「可用 0.0G」（用户报的 0.0GB bug）。
+        // 未读完时如实写「读取中」，读完再显示真实可用空间
+        if (ui.storage.totalBytes <= 0L) {
+            "读取中"
+        } else {
+            val freeGb = ui.storage.availableBytes / 1024.0 / 1024.0 / 1024.0
+            "可用 " + String.format(java.util.Locale.US, "%.1fG", freeGb)
+        }
     }
     7 -> Changelog.currentVersion
     // 无障碍摘要要能一眼看出「开了没有」，待机下方向键能不能拉通知全看这一项

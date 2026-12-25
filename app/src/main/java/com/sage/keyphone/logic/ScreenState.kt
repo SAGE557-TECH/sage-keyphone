@@ -39,6 +39,10 @@ enum class Screen {
     DESKTOP_PICK,
     /** v1.3.4：长按桌面应用图标弹出的「应用快捷方式」列表（微信：扫一扫/收付款/二维码） */
     APP_SHORTCUTS,
+    /** v1.4.0：SAGE 搜索 Lite（"浏览器"：选引擎 + 输关键词 + 跳系统浏览器搜索，不中转） */
+    SEARCH,
+    /** v1.4.0：搜索引擎选择列表（百度 / Bing / 搜狗 / 360 / 神马 / Google / DuckDuckGo） */
+    SEARCH_ENGINES,
     CALL_LOG,
     SETTINGS,
     SETTINGS_SOUND,
@@ -162,7 +166,9 @@ data class Note(
  * v1.2.0：「存储」「关于」下沉到设置里，主菜单这一格换成「文件管理」。
  */
 val MENU_ITEMS: List<String> = listOf(
-    "信息", "通讯录", "通话记录", "工具", "游戏", "多媒体", "设置", "文件管理", "我的应用", "更多应用"
+    "信息", "通讯录", "通话记录", "工具", "游戏", "多媒体", "设置", "文件管理", "我的应用",
+    // v1.4.0：搜索（SAGE 搜索 Lite）插在「更多应用」前面
+    "搜索", "更多应用"
 )
 
 /** 项目地址：关于页「关于项目」与「分享应用」共用，改一处即可 */
@@ -174,8 +180,8 @@ const val PROJECT_PAN_PASSWORD: String = "1cfu"
 const val APP_VIEW_PINNED: Int = 0
 const val APP_VIEW_ALL: Int = 1
 
-/** 「更多应用」在主菜单里的下标，大图标视图要用它换自绘图标的渲染方式 */
-const val MENU_MORE_INDEX: Int = 9
+/** 「更多应用」在主菜单里的下标（v1.4.0 插入「搜索」后从 9 变为 10） */
+const val MENU_MORE_INDEX: Int = 10
 
 /**
  * 「更多应用」里的一条外部工具。
@@ -547,6 +553,16 @@ data class UiState(
     /** 选导入文件的信号：页面 LaunchedEffect 监听到后拉起 OpenDocument */
     val backupImportTick: Int = 0,
 
+    // ---- 搜索（v1.4.0，SAGE 搜索 Lite） ----
+    /** 搜索页光标行：0 引擎、1 关键词输入框、2 搜索按钮 */
+    val searchRow: Int = 1,
+    /** 搜索关键词 */
+    val searchQuery: String = "",
+    /** 当前搜索引擎 key（见 SEARCH_ENGINES） */
+    val searchEngineKey: String = DEFAULT_SEARCH_ENGINE,
+    /** 引擎选择页的光标 */
+    val searchEngineIndex: Int = 0,
+
     // ---- 存储 ----
     val storageIndex: Int = 0,
     /** App 内模拟短信条数，用于存储页统计 */
@@ -803,7 +819,16 @@ data class UiState(
 ) {
     /** 信息与记事本共用一套输入法，正在编辑的正文按当前界面取 */
     val draftText: String
-        get() = if (screen == Screen.NOTE_EDIT) noteDraft else messageText
+        get() = when (screen) {
+            Screen.NOTE_EDIT -> noteDraft
+            // v1.4.0：搜索框与信息/记事本共用同一套 T9 输入法
+            Screen.SEARCH -> searchQuery
+            else -> messageText
+        }
+
+    /** 当前选中的搜索引擎（未知 key 时回落到百度） */
+    val currentSearchEngine: SearchEngine
+        get() = searchEngineOf(searchEngineKey)
 
     /** 输入法当前模式，显示在标题栏右侧 */
     val inputModeLabel: String
@@ -1077,6 +1102,8 @@ data class UiState(
             // 桌面 / 挑应用：左软键返回；应用快捷方式页左软键 = 添加到桌面（v1.3.5）
             Screen.DESKTOP, Screen.DESKTOP_PICK -> "返回"
             Screen.APP_SHORTCUTS -> "添加"
+            // 搜索页：左软键打开引擎选择（换百度/Bing/搜狗…）
+            Screen.SEARCH -> "引擎"
             else -> " "
         }
 
@@ -1094,6 +1121,8 @@ data class UiState(
             Screen.STANDBY -> "通讯录"
             // 桌面右软键 = 删除光标格（付款码已移除）
             Screen.DESKTOP -> "删除"
+            // 搜索页同输入界面：右软键退一个字符；引擎选择页走默认「返回」
+            Screen.SEARCH -> "退格"
             else -> "返回"
         }
 
@@ -1155,8 +1184,16 @@ data class UiState(
             Screen.DESKTOP_PICK -> "放这里"
             Screen.APP_SHORTCUTS -> "打开"
             Screen.UNIT_CONVERTER, Screen.SMS_DETAIL -> " "
-            // 显示设置只有最后一行（选择壁纸）的 OK 有动作，标签跟着这一行走
-            Screen.SETTINGS_DISPLAY -> if (displayIndex == 3) "选图" else " "
+            // 显示设置各行动作不同：3 壁纸开关、4 选壁纸、5/6 布局锁
+            Screen.SETTINGS_DISPLAY -> when (displayIndex) {
+                3 -> "开关"
+                4 -> "选图"
+                5, 6 -> "切换"
+                else -> " "
+            }
+            // 搜索页：中键直接搜当前关键词；引擎选择页确认选用
+            Screen.SEARCH -> "搜索"
+            Screen.SEARCH_ENGINES -> "选用"
             else -> "确认"
         }
 }

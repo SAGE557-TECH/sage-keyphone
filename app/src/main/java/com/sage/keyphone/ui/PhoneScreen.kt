@@ -60,7 +60,8 @@ fun PhoneScreen(
             onEditingName = viewModel::onEditingNameChange,
             onEditingNumber = viewModel::onEditingNumberChange,
             onSmsRecipient = viewModel::onSmsRecipientChange,
-            onDraft = viewModel::onDraftChange
+            onDraft = viewModel::onDraftChange,
+            onSearchQuery = viewModel::onSearchQueryChange
         )
     }
 
@@ -129,8 +130,22 @@ fun PhoneScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(ui.screen) { keyboard?.hide() }
 
+    // v1.4.0：显示区触摸动作集合（点行 / 点软键）。与 ViewModel 的按键入口是同一组函数，
+    // 触摸与实体键共用一条执行链；remember 住保证 pointerInput 捕获到的是同一个实例。
+    val displayTouch = remember(viewModel) {
+        DisplayTouch(
+            onRowTap = viewModel::onDisplayRowTap,
+            onSoftLeft = viewModel::onSoftLeft,
+            onConfirm = viewModel::onConfirm,
+            onSoftRight = viewModel::onSoftRight
+        )
+    }
+
     // 缩放档位从状态里取出后向下提供，屏内与键盘的字号工具函数据此换算
-    CompositionLocalProvider(LocalUiScale provides ui.uiScale) {
+    CompositionLocalProvider(
+        LocalUiScale provides ui.uiScale,
+        LocalDisplayTouch provides displayTouch
+    ) {
         Box(Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier

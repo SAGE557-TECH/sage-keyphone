@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.sage.keyphone.logic.UiState
 import com.sage.keyphone.ui.EvenList
+import com.sage.keyphone.ui.LocalDisplayTouch
 import com.sage.keyphone.ui.Mono
 import com.sage.keyphone.ui.ValueRow
 import com.sage.keyphone.ui.theme.ScreenDim
@@ -25,6 +26,7 @@ import com.sage.keyphone.util.TTSManager
  */
 @Composable
 fun TtsSettingsScreen(ui: UiState) {
+    val touch = LocalDisplayTouch.current
     Column(Modifier.fillMaxSize()) {
         Mono("语音播报", lcdSp(11f), ScreenDim)
         Spacer(Modifier.height(4.dp))
@@ -47,7 +49,9 @@ fun TtsSettingsScreen(ui: UiState) {
                     title = "语音播报",
                     value = if (ui.ttsEnabled) "开" else "关",
                     selected = ui.ttsIndex == 0,
-                    modifier = slot
+                    modifier = slot,
+                    toggle = ui.ttsEnabled,
+                    onToggle = { touch.onRowTap(0) }
                 )
             } else {
                 ValueRow(
