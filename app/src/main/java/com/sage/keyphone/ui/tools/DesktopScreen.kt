@@ -140,7 +140,7 @@ fun DesktopActionsScreen(ui: UiState) {
                 selected = index == ui.desktopActionIndex
             )
         }
-        Mono("微信好友需先在微信里「添加到桌面」才会出现在这里", lcdSp(8f), ScreenDim)
+        Mono("桌面空位按 OK / 数字键可主动挑「微信好友」等快捷方式", lcdSp(8f), ScreenDim)
     }
 }
 
@@ -233,7 +233,7 @@ private fun ShortcutIcon(iconFile: String, label: String, size: androidx.compose
     }
 }
 
-/** 给桌面某一格挑应用：列已安装应用，选中即放入 */
+/** 给桌面某一格挑内容：已安装应用 + 系统已有的快捷方式，选中即放入 */
 @Composable
 fun DesktopPickScreen(ui: UiState) {
     val candidates = ui.desktopPickCandidates
@@ -243,7 +243,7 @@ fun DesktopPickScreen(ui: UiState) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Mono(
-                "给第 ${ui.desktopPickSlot + 1} 格挑应用",
+                "给第 ${ui.desktopPickSlot + 1} 格挑内容",
                 lcdSp(10.5f),
                 ScreenInk,
                 FontWeight.Bold
@@ -260,7 +260,11 @@ fun DesktopPickScreen(ui: UiState) {
             val item = candidates[index]
             ListRow(
                 title = item.label,
-                subtitle = item.packageName,
+                subtitle = if (item.kind == DesktopSlot.KIND_SHORTCUT) {
+                    "快捷方式 · ${item.packageName}"
+                } else {
+                    item.packageName
+                },
                 selected = index == ui.desktopPickIndex
             )
         }

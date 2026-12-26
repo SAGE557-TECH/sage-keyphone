@@ -138,7 +138,10 @@ object ShortcutKit {
                     .setPackage(packageName)
                     .setQueryFlags(
                         LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
-                            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                            // v1.4.1：微信「添加到桌面」的联系人是 pinned shortcut，也并进这个列表集合，
+                            // 长按微信图标就能直接选，不必等系统推送信号
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
                     ),
                 Process.myUserHandle()
             )
@@ -165,6 +168,8 @@ object ShortcutKit {
         if (exists) return 0
         val free = slots.indexOfFirst { it == null }
         if (free < 0) return -1
+        // 用户从列表里主动选中 = 明确的添加意图：以前删过留下的墓碑要解除
+        unignore(context, listOf(keyOf(item.packageName, item.id)))
         val iconFile = saveAppShortcutIcon(context, item.packageName, item.id)
         slots[free] = DesktopSlot(
             kind = DesktopSlot.KIND_SHORTCUT,
@@ -188,7 +193,8 @@ object ShortcutKit {
                     .setShortcutIds(listOf(shortcutId))
                     .setQueryFlags(
                         LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
-                            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
                     ),
                 Process.myUserHandle()
             )?.firstOrNull { it.id == shortcutId } ?: return ""
@@ -308,6 +314,43 @@ object ShortcutKit {
         )
         DesktopStore.save(context, slots)
         return true
+    }
+
+    /**
+     * v1.4.1：系统里已 pinned、但桌面九格中还没有的快捷方式，作为「挑内容页」的**主动添加候选**。
+     *
+     * 之前桌面只能被动等别的应用推快捷方式（确认页 / 广播 / LauncherApps 回调），
+     * 一旦 ROM 或微信版本不给通知（重加同一个联系人时尤其常见），用户就完全没有任何入口
+     * 把联系人放上桌面。直接从系统 pinned 列表列出来让用户自己挑，不依赖任何推送信号。
+     * 被用户删过（在黑名单里）的项也照常列出——选中即视为明确添加，会解除墓碑。
+     */
+    fun availablePinned(context: Context): List<DesktopSlot> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return emptyList()
+        val la = context.getSystemService(LauncherApps::class.java) ?: return emptyList()
+        if (!runCatching { la.hasShortcutHostPermission() }.getOrDefault(false)) return emptyList()
+        val pinned = runCatching {
+            la.getShortcuts(
+                LauncherApps.ShortcutQuery().setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED),
+                Process.myUserHandle()
+            )
+        }.getOrNull() ?: return emptyList()
+        val existing = DesktopStore.load(context).filterNotNull()
+            .filter { it.kind == DesktopSlot.KIND_SHORTCUT }
+            .mapTo(mutableSetOf()) { keyOf(it.packageName, it.shortcutId) }
+        return pinned.mapNotNull { s ->
+            val pkg = s.`package`.orEmpty()
+            if (keyOf(pkg, s.id) in existing) return@mapNotNull null
+            val label = runCatching { s.shortLabel }.getOrNull()?.toString()?.takeIf { it.isNotEmpty() }
+                ?: s.id
+            DesktopSlot(
+                kind = DesktopSlot.KIND_SHORTCUT,
+                packageName = pkg,
+                label = label,
+                intentUri = runCatching { s.intent?.toUri(Intent.URI_INTENT_SCHEME) }.getOrNull().orEmpty(),
+                shortcutId = s.id,
+                iconFile = savePinnedIcon(context, la, s)
+            )
+        }
     }
 
     /** 广播里的目标 Intent URI 若正好是系统里某条 pinned shortcut，返回其 key（best-effort） */

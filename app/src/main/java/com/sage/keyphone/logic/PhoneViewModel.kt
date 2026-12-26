@@ -5509,11 +5509,15 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 showHint("桌面布局已锁定，先到设置解锁", HINT_LONG_MS)
                 return
             }
+            // v1.4.1：把系统里已 pinned、桌面却没有的快捷方式一并列出，用户可主动挑。
+            // 不再只靠微信推送/确认页/回调那几条不可靠的信号（重加同一联系人时系统常不给通知）。
+            val pinnedCandidates = com.sage.keyphone.util.ShortcutKit.availablePinned(getApplication())
             _ui.update {
                 it.copy(
                     screen = Screen.DESKTOP_PICK,
                     desktopPickSlot = index,
-                    desktopPickIndex = 0
+                    desktopPickIndex = 0,
+                    desktopPinnedCandidates = pinnedCandidates
                 )
             }
             // 没进过「我的应用」时 appList 还是空表 → 挑内容页只剩微信两项可挑。
@@ -5643,6 +5647,20 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         val slots = state.desktopSlots.toMutableList()
         slots[state.desktopPickSlot.coerceIn(0, slots.lastIndex)] = candidate
         com.sage.keyphone.util.DesktopStore.save(getApplication(), slots)
+        // 主动挑中一个系统 pinned 快捷方式 = 明确的添加意图：
+        // 若它以前被删过（在黑名单里），解除墓碑，否则下次删掉又会留下旧记录
+        if (candidate.kind == com.sage.keyphone.util.DesktopSlot.KIND_SHORTCUT &&
+            candidate.shortcutId.isNotEmpty()
+        ) {
+            com.sage.keyphone.util.ShortcutKit.unignore(
+                getApplication(),
+                listOf(
+                    com.sage.keyphone.util.ShortcutKit.keyOf(
+                        candidate.packageName, candidate.shortcutId
+                    )
+                )
+            )
+        }
         _ui.update { it.copy(desktopSlots = slots, screen = Screen.DESKTOP) }
         showHint("第 ${state.desktopPickSlot + 1} 格已放入 ${candidate.label}")
     }

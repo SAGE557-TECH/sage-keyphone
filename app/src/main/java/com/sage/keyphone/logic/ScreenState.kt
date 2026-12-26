@@ -523,6 +523,8 @@ data class UiState(
     val desktopPickSlot: Int = 0,
     /** 挑内容列表的光标 */
     val desktopPickIndex: Int = 0,
+    /** v1.4.1：系统已 pinned、桌面还没有的快捷方式，作为挑内容页的主动添加候选 */
+    val desktopPinnedCandidates: List<com.sage.keyphone.util.DesktopSlot> = emptyList(),
     /** v1.4.1：桌面「操作」菜单光标 */
     val desktopActionIndex: Int = 0,
     /** 长按应用图标后的快捷方式菜单（v1.3.4） */
@@ -977,7 +979,7 @@ data class UiState(
     val pinnedAppList: List<AppInfo>
         get() = pinnedPackages.mapNotNull { pkg -> appList.firstOrNull { it.packageName == pkg } }
 
-    /** 桌面挑内容页的候选：只列已安装应用（扫一扫/付款码已按用户要求移除） */
+    /** 桌面挑内容页的候选：已安装应用（扫一扫/付款码已按用户要求移除）+ 系统已有但桌面没有的快捷方式 */
     val desktopPickCandidates: List<com.sage.keyphone.util.DesktopSlot>
         get() = appList.map {
             com.sage.keyphone.util.DesktopSlot(
@@ -985,7 +987,7 @@ data class UiState(
                 packageName = it.packageName,
                 label = it.label
             )
-        }
+        } + desktopPinnedCandidates
 
     /**
      * v1.4.1：桌面「操作」菜单的条目。
