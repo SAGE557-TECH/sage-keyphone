@@ -53,6 +53,11 @@
         改用 AudioManager 的音频输出判断（同样不需要权限），所以这里用 maxSdkVersion 封顶。
     -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!--
+        看电视（v1.4.1）：频道直播网页由系统 WebView 加载，需要联网。
+        本应用自身不上传任何数据；联网仅发生在用户主动打开「看电视」或「更多应用」时。
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission
         android:name="android.permission.BLUETOOTH"
         android:maxSdkVersion="30" />
@@ -174,6 +179,15 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- v1.4.1：看电视的横屏全屏 WebView 播放页（只由本应用拉起） -->
+        <activity
+            android:name=".ui.tv.TvPlayerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
         <!--
             音乐前台服务：让歌在退出界面、熄屏之后继续放。

@@ -37,12 +37,16 @@ enum class Screen {
     DESKTOP,
     /** v1.3.4：给桌面某一格挑应用 */
     DESKTOP_PICK,
+    /** v1.4.1：桌面左软键「操作」菜单（打开 / 视频通话 / 语音通话 / 删除 / 返回待机） */
+    DESKTOP_ACTIONS,
     /** v1.3.4：长按桌面应用图标弹出的「应用快捷方式」列表（微信：扫一扫/收付款/二维码） */
     APP_SHORTCUTS,
     /** v1.4.0：SAGE 搜索 Lite（"浏览器"：选引擎 + 输关键词 + 跳系统浏览器搜索，不中转） */
     SEARCH,
     /** v1.4.0：搜索引擎选择列表（百度 / Bing / 搜狗 / 360 / 神马 / Google / DuckDuckGo） */
     SEARCH_ENGINES,
+    /** v1.4.1：看电视——频道选台列表，确认后进全屏横屏直播页 */
+    TV,
     CALL_LOG,
     SETTINGS,
     SETTINGS_SOUND,
@@ -168,7 +172,10 @@ data class Note(
 val MENU_ITEMS: List<String> = listOf(
     "信息", "通讯录", "通话记录", "工具", "游戏", "多媒体", "设置", "文件管理", "我的应用",
     // v1.4.0：搜索（SAGE 搜索 Lite）插在「更多应用」前面
-    "搜索", "更多应用"
+    "搜索",
+    // v1.4.1：看电视（60 个央视/卫视频道，全屏横屏 WebView 直播）
+    "看电视",
+    "更多应用"
 )
 
 /** 项目地址：关于页「关于项目」与「分享应用」共用，改一处即可 */
@@ -180,8 +187,8 @@ const val PROJECT_PAN_PASSWORD: String = "1cfu"
 const val APP_VIEW_PINNED: Int = 0
 const val APP_VIEW_ALL: Int = 1
 
-/** 「更多应用」在主菜单里的下标（v1.4.0 插入「搜索」后从 9 变为 10） */
-const val MENU_MORE_INDEX: Int = 10
+/** 「更多应用」在主菜单里的下标（v1.4.0 插入「搜索」后为 10，v1.4.1 再插入「看电视」后为 11） */
+const val MENU_MORE_INDEX: Int = 11
 
 /**
  * 「更多应用」里的一条外部工具。
@@ -224,6 +231,19 @@ val GAME_ITEMS: List<String> = listOf("贪吃蛇", "俄罗斯方块")
 
 /** 多媒体子菜单五项 */
 val MEDIA_ITEMS: List<String> = listOf("音乐", "录音", "视频", "图库", "相机")
+
+/**
+ * 桌面「操作」菜单的一条（v1.4.1）。
+ * 不做成枚举带固定文案：空位时「打开」要写「添加内容」、微信快捷方式时写「打开聊天」，
+ * 文案由 [UiState.desktopActions] 按当前格子的内容现算。
+ */
+data class DesktopAction(val kind: Int, val label: String) {
+    companion object {
+        const val KIND_VIDEO = 0
+        const val KIND_VOICE = 1
+        const val KIND_OPEN = 2
+    }
+}
 
 /**
  * 一条真实录音。文件落在应用自己的外部目录里，卸载应用才会消失，
@@ -424,6 +444,8 @@ data class UiState(
      */
     val settingsReturn: Screen = Screen.MENU,
     val contacts: List<ContactEntry> = emptyList(),
+    /** 系统联系人的单独一份（不含本地 Room 联系人）：重新合并时直接拿它，不从合并结果里倒推 */
+    val systemContacts: List<ContactEntry> = emptyList(),
     /** 本地 Room 通讯录联系人，与系统联系人合并展示 */
     val localContacts: List<LocalContact> = emptyList(),
     /** 通讯录是从待机右软键进来的（返回该回待机） */
@@ -487,6 +509,8 @@ data class UiState(
     val desktopPickSlot: Int = 0,
     /** 挑内容列表的光标 */
     val desktopPickIndex: Int = 0,
+    /** v1.4.1：桌面「操作」菜单光标 */
+    val desktopActionIndex: Int = 0,
     /** 长按应用图标后的快捷方式菜单（v1.3.4） */
     val shortcutAppLabel: String = "",
     val appShortcuts: List<com.sage.keyphone.util.ShortcutKit.AppShortcut> = emptyList(),
@@ -552,6 +576,12 @@ data class UiState(
     val backupExportTick: Int = 0,
     /** 选导入文件的信号：页面 LaunchedEffect 监听到后拉起 OpenDocument */
     val backupImportTick: Int = 0,
+
+    // ---- 看电视（v1.4.1，频道表来自 assets/tv_channels.json） ----
+    /** 频道列表（首次进「看电视」时读入） */
+    val tvChannels: List<com.sage.keyphone.util.TvChannel> = emptyList(),
+    /** 选台光标 */
+    val tvChannelIndex: Int = 0,
 
     // ---- 搜索（v1.4.0，SAGE 搜索 Lite） ----
     /** 搜索页光标行：0 引擎、1 关键词输入框、2 搜索按钮 */
@@ -932,6 +962,29 @@ data class UiState(
             )
         }
 
+    /**
+     * v1.4.1：桌面「操作」菜单的条目。
+     * 微信联系人快捷方式（微信「添加到桌面」）给出「视频通话 / 语音通话 / 打开聊天」；
+     * 其他格子只有「打开」；空位是「添加内容」。
+     * 「删除」与「返回（待机）」不放列表里——它们是这个菜单页的左 / 右软键（见软键标签）。
+     */
+    val desktopActions: List<DesktopAction>
+        get() {
+            val slot = desktopSlots.getOrNull(desktopIndex)
+                ?: return listOf(DesktopAction(DesktopAction.KIND_OPEN, "添加内容"))
+            val isWechat = slot.kind == com.sage.keyphone.util.DesktopSlot.KIND_SHORTCUT &&
+                slot.packageName == com.sage.keyphone.util.WxCall.WECHAT_PACKAGE
+            return buildList {
+                if (isWechat) {
+                    add(DesktopAction(DesktopAction.KIND_VIDEO, "视频通话"))
+                    add(DesktopAction(DesktopAction.KIND_VOICE, "语音通话"))
+                    add(DesktopAction(DesktopAction.KIND_OPEN, "打开聊天"))
+                } else {
+                    add(DesktopAction(DesktopAction.KIND_OPEN, "打开"))
+                }
+            }
+        }
+
     /** 待机确认条要显示的联系人；为空表示不显示 */
     val quickConfirmContact: com.sage.keyphone.util.QuickContact?
         get() = quickContacts.firstOrNull { it.slot == quickConfirmSlot }
@@ -1099,8 +1152,11 @@ data class UiState(
             Screen.CAMERA -> if (cameraVideoMode) "拍照模式" else "录像模式"
             // 看图页：左软键留空——中键已经是「系统看图」，两个软键同名会像有两个入口
             Screen.GALLERY_VIEW -> " "
-            // 桌面 / 挑应用：左软键返回；应用快捷方式页左软键 = 添加到桌面（v1.3.5）
-            Screen.DESKTOP, Screen.DESKTOP_PICK -> "返回"
+            // 桌面左软键：返回 → 操作（v1.4.1）；挑内容页左软键仍是返回
+            Screen.DESKTOP -> "操作"
+            Screen.DESKTOP_PICK -> "返回"
+            // 操作菜单：左软键 = 删除这一格（空位无名额），右软键 = 待机（见 rightSoftLabel）
+            Screen.DESKTOP_ACTIONS -> if (desktopSlots.getOrNull(desktopIndex) == null) " " else "删除"
             Screen.APP_SHORTCUTS -> "添加"
             // 搜索页：左软键打开引擎选择（换百度/Bing/搜狗…）
             Screen.SEARCH -> "引擎"
@@ -1121,6 +1177,8 @@ data class UiState(
             Screen.STANDBY -> "通讯录"
             // 桌面右软键 = 删除光标格（付款码已移除）
             Screen.DESKTOP -> "删除"
+            // v1.4.1：操作菜单右软键直接回待机（菜单里不再重复列一条「返回待机」）
+            Screen.DESKTOP_ACTIONS -> "待机"
             // 搜索页同输入界面：右软键退一个字符；引擎选择页走默认「返回」
             Screen.SEARCH -> "退格"
             else -> "返回"
@@ -1182,6 +1240,7 @@ data class UiState(
             Screen.DESKTOP -> if (desktopSlots.getOrNull(desktopIndex) == null) "添加" else "打开"
             // 付款码页中键 = 换一张图
             Screen.DESKTOP_PICK -> "放这里"
+            Screen.DESKTOP_ACTIONS -> "执行"
             Screen.APP_SHORTCUTS -> "打开"
             Screen.UNIT_CONVERTER, Screen.SMS_DETAIL -> " "
             // 显示设置各行动作不同：3 壁纸开关、4 选壁纸、5/6 布局锁
@@ -1191,9 +1250,10 @@ data class UiState(
                 5, 6 -> "切换"
                 else -> " "
             }
-            // 搜索页：中键直接搜当前关键词；引擎选择页确认选用
+            // 搜索页：中键直接搜当前关键词；引擎选择页确认选用；看电视确认播放
             Screen.SEARCH -> "搜索"
             Screen.SEARCH_ENGINES -> "选用"
+            Screen.TV -> "播放"
             else -> "确认"
         }
 }

@@ -104,6 +104,7 @@ import com.sage.keyphone.ui.tools.CalendarScreen
 import com.sage.keyphone.ui.tools.DesktopPickScreen
 import com.sage.keyphone.ui.tools.AppShortcutScreen
 import com.sage.keyphone.ui.tools.DesktopScreen
+import com.sage.keyphone.ui.tools.DesktopActionsScreen
 import com.sage.keyphone.ui.tools.NoteEditScreen
 import com.sage.keyphone.ui.about.AboutScreen
 import com.sage.keyphone.ui.settings.AccessibilitySettingsScreen
@@ -123,6 +124,7 @@ import com.sage.keyphone.ui.messages.SmsDetailScreen
 import com.sage.keyphone.ui.messages.SmsListScreen
 import com.sage.keyphone.ui.search.SearchEnginesScreen
 import com.sage.keyphone.ui.search.SearchScreen
+import com.sage.keyphone.ui.tv.TvScreen
 import com.sage.keyphone.ui.shortcuts.ControlCenterScreen
 import com.sage.keyphone.ui.storage.StorageScreen
 import com.sage.keyphone.ui.tools.NoteListScreen
@@ -233,6 +235,8 @@ private fun ScreenContent(
         // v1.4.0：搜索 Lite（"浏览器"）——选引擎 + 输入关键词 + 跳系统浏览器
         Screen.SEARCH -> SearchScreen(ui, text.onSearchQuery)
         Screen.SEARCH_ENGINES -> SearchEnginesScreen(ui)
+        // v1.4.1：看电视选台
+        Screen.TV -> TvScreen(ui)
         Screen.DIAL -> DialContent(ui.dialNumber)
         Screen.SMS_LIST -> SmsListScreen(ui)
         Screen.SMS_DETAIL -> SmsDetailScreen(ui)
@@ -246,6 +250,7 @@ private fun ScreenContent(
         Screen.SETTINGS -> SettingsMenuScreen(ui)
         Screen.SETTINGS_QUICK -> QuickContactsScreen(ui)
         Screen.DESKTOP -> DesktopScreen(ui, onDesktopLongPress)
+        Screen.DESKTOP_ACTIONS -> DesktopActionsScreen(ui)
         Screen.DESKTOP_PICK -> DesktopPickScreen(ui)
         Screen.APP_SHORTCUTS -> AppShortcutScreen(ui)
         Screen.SETTINGS_QUICK_PICK -> QuickContactPickScreen(ui)
@@ -543,7 +548,8 @@ private fun menuIcon(index: Int) = when (index) {
     7 -> Icons.Default.List
     8 -> Icons.Default.Menu       // 我的应用
     9 -> Icons.Default.Search     // 搜索（v1.4.0）
-    else -> Icons.Default.Add     // 更多应用（v1.4.0 起下标 10）
+    10 -> Icons.Default.PlayArrow // 看电视（v1.4.1）
+    else -> Icons.Default.Add     // 更多应用（v1.4.1 起下标 11）
 }
 
 @Composable

@@ -26,6 +26,17 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.4.1",
+            date = "2026-12-26",
+            summary = "桌面快速通话 · 看电视 · 搜索输入修复 · 通讯录不再丢本地联系人",
+            highlights = listOf(
+                "桌面左软键改「操作」：微信联系人快捷方式可一键视频/语音通话（首次按提示校准 4 个位置）",
+                "新增「看电视」：60 个央视频道与卫视，选台后横屏全屏播放直播网页",
+                "修复搜索页冲突：T9 拼字时左右换候选、上下翻页，不再和换引擎抢键；输入框不再叠字",
+                "修复通讯录（t-1）：重进通讯录会盖掉本地添加的联系人，现在保存后一直显示并定位到它"
+            )
+        ),
+        ChangelogEntry(
             version = "v1.4.0",
             date = "2026-12-25",
             summary = "MIUIx 组件 · 显示区可触摸 · SAGE 搜索 Lite",

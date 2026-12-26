@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.sage.keyphone.logic.DesktopAction
 import com.sage.keyphone.logic.UiState
 import com.sage.keyphone.ui.AppIcon
 import com.sage.keyphone.ui.LcdList
@@ -58,7 +59,7 @@ fun DesktopScreen(ui: UiState, onDesktopLongPress: (String) -> Unit = {}) {
             Mono("桌面", lcdSp(10.5f), ScreenInk, FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             Mono(
-                if (ui.desktopLocked) "布局已锁" else "OK 打开/添加 · 长按删除",
+                if (ui.desktopLocked) "布局已锁" else "左软键「操作」· 长按删除",
                 lcdSp(8f),
                 ScreenDim
             )
@@ -89,6 +90,57 @@ fun DesktopScreen(ui: UiState, onDesktopLongPress: (String) -> Unit = {}) {
                 }
             }
         }
+    }
+}
+
+/**
+ * 桌面「操作」菜单（v1.4.1）：桌面左软键由「返回」改为「操作」后进入。
+ *
+ * 条目按当前格子的内容现算（见 [UiState.desktopActions]）：
+ * 微信联系人快捷方式多出「视频通话 / 语音通话」；空位是「添加内容」；最后一条永远是「返回待机」，
+ * 触摸用户不按红键也能退回待机。OK / 触摸点一行即执行。
+ */
+@Composable
+fun DesktopActionsScreen(ui: UiState) {
+    val slot = ui.desktopSlots.getOrNull(ui.desktopIndex)
+    val actions = ui.desktopActions
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Mono("桌面 · 操作", lcdSp(10.5f), ScreenInk, FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Mono(
+                "第 ${ui.desktopIndex + 1} 格 · ${slot?.label ?: "空位"}",
+                lcdSp(8.5f),
+                ScreenDim
+            )
+        }
+        Spacer(Modifier.height(3.dp))
+        LcdList(
+            itemCount = actions.size,
+            selectedIndex = ui.desktopActionIndex.coerceIn(0, (actions.size - 1).coerceAtLeast(0)),
+            modifier = Modifier.weight(1f)
+        ) { index ->
+            val action = actions[index]
+            val subtitle = when (action.kind) {
+                DesktopAction.KIND_VIDEO, DesktopAction.KIND_VOICE ->
+                    if (!ui.accessibilityConnected) {
+                        "需先到「设置 → 无障碍服务」开启"
+                    } else {
+                        "进入聊天后自动点「+ → 视频通话 → 拨通」"
+                    }
+                DesktopAction.KIND_OPEN -> if (slot == null) "给这一格挑内容" else null
+                else -> null
+            }
+            ListRow(
+                title = action.label,
+                subtitle = subtitle,
+                selected = index == ui.desktopActionIndex
+            )
+        }
+        Mono("微信好友需先在微信里「添加到桌面」才会出现在这里", lcdSp(8f), ScreenDim)
     }
 }
 

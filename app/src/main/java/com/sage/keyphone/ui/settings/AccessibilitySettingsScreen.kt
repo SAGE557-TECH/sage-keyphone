@@ -57,8 +57,8 @@ fun AccessibilitySettingsScreen(ui: UiState) {
             }
         }
         // 说明写成两行短句：这页最需要打消的疑虑就是「会不会偷看我的屏幕」
-        Mono("开启后：主页按红键打开后台", lcdSp(8f), ScreenDim)
-        Mono("只用于打开最近任务，不读取屏幕内容", lcdSp(8f), ScreenDim)
+        Mono("开启后：主页红键锁屏/通知栏 · 快速通话", lcdSp(8f), ScreenDim)
+        Mono("只在微信里判断窗口并点校准好的位置", lcdSp(8f), ScreenDim)
         Spacer(Modifier.height(2.dp))
     }
 }

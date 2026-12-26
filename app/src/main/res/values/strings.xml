@@ -3,5 +3,5 @@
     <string name="app_name">SAGE 按键机</string>
     <string name="accessibility_service_label">SAGE 按键机 辅助服务</string>
     <!-- 无障碍服务说明：系统设置页会原样展示给用户，必须说清只做什么、不做什么 -->
-    <string name="accessibility_service_description">只用于「主页红键打开最近任务」。不读取屏幕内容，不监听输入，不收集任何信息。</string>
+    <string name="accessibility_service_description">用于主页红键锁屏、待机下拉通知栏，以及桌面「视频通话 / 语音通话」自动点击微信里的 3 个位置。只接收微信的窗口状态并模拟点击，不读取或上传聊天内容。</string>
 </resources>

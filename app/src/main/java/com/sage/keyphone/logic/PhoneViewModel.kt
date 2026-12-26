@@ -181,18 +181,15 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // 本地通讯录：Room 变更经 Flow 推过来，界面与系统联系人合并展示
+        // 本地通讯录：Room 变更经 Flow 推过来，与系统联系人那份重新合并展示。
+        // v1.4.1 修：不再从旧合并列表里"减掉旧本地"倒推系统联系人（容易被覆盖/同名同号删错），
+        // 系统联系人单独存 systemContacts，合并只做「本地 + 系统」
         viewModelScope.launch {
             localContacts.observeAll().collect { list ->
-                val state = _ui.value
-                // 从旧合并列表里剔除旧本地项，剩下的就是系统联系人
-                val system = state.contacts.filter { c ->
-                    state.localContacts.none { l -> l.number == c.number && l.name == c.name }
-                }
                 _ui.update {
                     it.copy(
                         localContacts = list,
-                        contacts = mergedContacts(list, system)
+                        contacts = mergedContacts(list, it.systemContacts)
                     )
                 }
             }
@@ -326,6 +323,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun typeText(key: Char) {
         val state = _ui.value
+        // v1.4.1：搜索页一按键就说明在打关键词，光标跟着回到输入行（否则停在引擎行时右边写着「百度」）
+        if (state.screen == Screen.SEARCH && state.searchRow != 1) {
+            _ui.update { it.copy(searchRow = 1) }
+        }
         if (state.pinyinMode) {
             when (key) {
                 '*' -> cycleInputMode()
@@ -570,6 +571,11 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.APP_MORE -> moveMoreApp(step)
             // 桌面：3×3 九格四向移动（环绕）
             Screen.DESKTOP -> moveDesktop(dx = 0, dy = step)
+            // v1.4.1：桌面「操作」菜单上下选条目
+            Screen.DESKTOP_ACTIONS -> _ui.update {
+                val size = it.desktopActions.size
+                if (size == 0) it else it.copy(desktopActionIndex = wrap(it.desktopActionIndex + step, size))
+            }
             Screen.DESKTOP_PICK -> _ui.update {
                 val size = it.desktopPickCandidates.size
                 if (size == 0) it else it.copy(desktopPickIndex = wrap(it.desktopPickIndex + step, size))
@@ -613,11 +619,22 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 else moveAbout(step)
             // 输入界面：上下键翻候选页
             Screen.SMS_LIST -> moveSms(step)
-            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT, Screen.SEARCH -> pageCandidate(step)
-            // 搜索页三行：引擎 / 输入框 / 搜索按钮，上下环绕
-            Screen.SEARCH -> _ui.update { it.copy(searchRow = wrap(it.searchRow + step, 3)) }
+            Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT -> pageCandidate(step)
+            // v1.4.1：搜索页的上下键分两种状态——
+            // 正在 T9 拼字（有拼音缓冲）时翻候选页；没在拼字时才在「引擎 / 输入框 / 搜索」三行间移动。
+            // 以前两处分支同时写了 SEARCH，前一条把后一条挡住，三行永远移不动
+            Screen.SEARCH -> if (_ui.value.pinyinDigits.isNotEmpty()) {
+                pageCandidate(step)
+            } else {
+                _ui.update { it.copy(searchRow = wrap(it.searchRow + step, 3)) }
+            }
             Screen.SEARCH_ENGINES -> _ui.update {
                 it.copy(searchEngineIndex = wrap(it.searchEngineIndex + step, SEARCH_ENGINES.size))
+            }
+            // v1.4.1：看电视选台
+            Screen.TV -> _ui.update {
+                val size = it.tvChannels.size
+                if (size == 0) it else it.copy(tvChannelIndex = wrap(it.tvChannelIndex + step, size))
             }
             else -> Unit
         }
@@ -667,8 +684,13 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.GALLERY_VIEW -> shiftGallery(step)
             // 输入界面：左右键在候选字之间挪光标
             Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT -> moveCandidate(step)
-            // 搜索页：左右键直接换引擎（对触摸用户与键盘用户都是最顺手的一档）
-            Screen.SEARCH -> cycleSearchEngine(step)
+            // v1.4.1：搜索页正在拼字时左右键挪候选光标（否则字永远只能选第一个，
+            // 以前这里被「换引擎」占着）；没在拼字时才左右直接换引擎
+            Screen.SEARCH -> if (_ui.value.pinyinDigits.isNotEmpty()) {
+                moveCandidate(step)
+            } else {
+                cycleSearchEngine(step)
+            }
             else -> Unit
         }
     }
@@ -733,6 +755,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 之前 OK 固定是扫一扫，用户按 OK 想加格子却弹「打不开微信」，看着像两个功能一起坏了
             Screen.DESKTOP -> openOrAddDesktopSlot(_ui.value.desktopIndex)
             Screen.DESKTOP_PICK -> assignDesktopSlot()
+            // v1.4.1：桌面「操作」菜单按当前条目执行
+            Screen.DESKTOP_ACTIONS -> runDesktopAction()
             Screen.APP_SHORTCUTS -> launchAppShortcut()
             Screen.MENU -> enterMenuItem(_ui.value.menuIndex)
             Screen.SMS_LIST -> openSmsDetail()
@@ -821,6 +845,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 搜索页：引擎行 → 选引擎；输入框/搜索按钮 → 搜
             Screen.SEARCH -> confirmSearchRow()
             Screen.SEARCH_ENGINES -> pickSearchEngine(_ui.value.searchEngineIndex)
+            // v1.4.1：看电视 → 播放光标所在频道
+            Screen.TV -> playTvChannel()
         }
     }
 
@@ -840,6 +866,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.CONTROL_CENTER -> _ui.update { it.copy(controlIndex = index.coerceIn(0, CONTROL_ROWS.size - 1)) }
             Screen.DESKTOP -> _ui.update {
                 it.copy(desktopIndex = index.coerceIn(0, com.sage.keyphone.util.DesktopStore.SIZE - 1))
+            }
+            Screen.DESKTOP_ACTIONS -> _ui.update {
+                it.copy(desktopActionIndex = index.coerceIn(0, (it.desktopActions.size - 1).coerceAtLeast(0)))
             }
             Screen.DESKTOP_PICK -> _ui.update {
                 it.copy(desktopPickIndex = index.coerceIn(0, (it.desktopPickCandidates.size - 1).coerceAtLeast(0)))
@@ -927,6 +956,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SEARCH_ENGINES -> _ui.update {
                 it.copy(searchEngineIndex = index.coerceIn(0, SEARCH_ENGINES.size - 1))
             }
+            Screen.TV -> _ui.update {
+                it.copy(tvChannelIndex = index.coerceIn(0, (it.tvChannels.size - 1).coerceAtLeast(0)))
+            }
             Screen.ABOUT -> {
                 when (state.aboutSection) {
                     // 主页：选行后走进条目动作（进入日志/隐私/许可/分享等）
@@ -973,6 +1005,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             "APP_MORE" -> _ui.update { it.copy(screen = Screen.APP_MORE, moreAppIndex = 0) }
             "SEARCH" -> openSearch()
             "SEARCH_ENGINES" -> openSearchEngines()
+            "DESKTOP" -> openDesktop()
+            "DESKTOP_ACTIONS" -> {
+                openDesktop()
+                openDesktopActions()
+            }
+            "TV" -> openTv()
             "APP_LIST" -> loadInstalledApps()
             "CAMERA" -> requestCamera()
             "GALLERY_LIST" -> {
@@ -1098,11 +1136,44 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // 7 是「文件管理」，8 是「我的应用」；「存储」「关于」已下沉到设置里。
             7 -> openFileManager()
             8 -> loadInstalledApps()
-            // v1.4.0：9 是「搜索」（SAGE 搜索 Lite）
+            // 9 是「搜索」（v1.4.0 SAGE 搜索 Lite），10 是「看电视」（v1.4.1）
             9 -> openSearch()
-            // 10 是「更多应用」：外部网页 / 网盘入口，不占本机应用列表
-            10 -> _ui.update { it.copy(screen = Screen.APP_MORE, moreAppIndex = 0) }
+            10 -> openTv()
+            // 11 是「更多应用」：外部网页 / 网盘入口，不占本机应用列表
+            11 -> _ui.update { it.copy(screen = Screen.APP_MORE, moreAppIndex = 0) }
             else -> Unit
+        }
+    }
+
+    // ---------------------------------------------------------------- 看电视（v1.4.1）
+
+    /** 主菜单「看电视」：读频道表（assets/tv_channels.json），停在上次/第一个频道 */
+    private fun openTv() {
+        val loaded = _ui.value.tvChannels.ifEmpty { com.sage.keyphone.util.TvChannels.load(getApplication()) }
+        if (loaded.isEmpty()) {
+            showHint("频道表读不出来（assets 缺失）", HINT_LONG_MS)
+            _ui.update { it.copy(screen = Screen.MENU) }
+            return
+        }
+        _ui.update {
+            it.copy(
+                screen = Screen.TV,
+                tvChannels = loaded,
+                tvChannelIndex = it.tvChannelIndex.coerceIn(0, loaded.size - 1)
+            )
+        }
+    }
+
+    /** 确认 / 触摸点台：打开横屏全屏直播页（独立 Activity，WebView 播频道网页） */
+    private fun playTvChannel() {
+        val state = _ui.value
+        val channel = state.tvChannels.getOrNull(state.tvChannelIndex) ?: return
+        val intent = Intent(getApplication(), com.sage.keyphone.ui.tv.TvPlayerActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(com.sage.keyphone.ui.tv.TvPlayerActivity.EXTRA_URL, channel.url)
+            .putExtra(com.sage.keyphone.ui.tv.TvPlayerActivity.EXTRA_NAME, channel.label)
+        if (runCatching { getApplication<Application>().startActivity(intent) }.isFailure) {
+            showHint("打不开播放页", HINT_LONG_MS)
         }
     }
 
@@ -1182,8 +1253,16 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // v1.3.4：待机左软键从「后台」改成「桌面」——「后台」没多大用处，
             // 换成 3×3 快捷方式桌面（默认九格全空，用户自己填）
             Screen.STANDBY -> openDesktop()
-            // 桌面 / 挑内容页：左软键退回上一级
-            Screen.DESKTOP, Screen.DESKTOP_PICK -> back()
+            // v1.4.1：桌面左软键从「返回」改为「操作」——弹出操作菜单（含微信快速通话）；
+            // 挑内容页仍然是返回；操作菜单左软键是「删除这一格」（空位无动作），返回桌面走红键 / 系统返回
+            Screen.DESKTOP -> openDesktopActions()
+            Screen.DESKTOP_PICK -> back()
+            Screen.DESKTOP_ACTIONS -> {
+                // 空位时左软键标签是空的，按下也不做删除（否则空位会莫名其妙被「删」回桌面）
+                if (_ui.value.desktopSlots.getOrNull(_ui.value.desktopIndex) == null) return
+                deleteDesktopSlot()
+                _ui.update { it.copy(screen = Screen.DESKTOP) }
+            }
             // 应用快捷方式页（v1.3.5）：左软键把选中的快捷方式添加到桌面
             Screen.APP_SHORTCUTS -> addCurrentAppShortcut()
             // 控制中心左软键进设置：在面板上看到「WiFi 关着」「亮度 3 档」，
@@ -1261,9 +1340,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.STANDBY -> openContacts(fromStandby = true)
             // 桌面右软键 = 删除光标格；挑内容页 / 快捷方式页右软键回桌面
             Screen.DESKTOP -> deleteDesktopSlot()
+            // v1.4.1：操作菜单右软键 = 待机（菜单页里不再列「返回待机」这一行）
+            Screen.DESKTOP_ACTIONS -> _ui.update { it.copy(screen = Screen.STANDBY) }
             Screen.DESKTOP_PICK -> back()
             Screen.APP_SHORTCUTS -> back()
-            Screen.DESKTOP_PICK -> back()
             // 选项菜单展开时，右软键先收菜单，这一次不当返回用
             Screen.CONTACTS -> if (_ui.value.contactMenuOpen) {
                 _ui.update { it.copy(contactMenuOpen = false) }
@@ -1340,8 +1420,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             // 控制中心是从待机拉起来的浮层，返回就是回待机，不进主菜单
             Screen.CONTROL_CENTER -> _ui.update { it.copy(screen = Screen.STANDBY) }
-            // 桌面回待机；挑内容页 / 应用快捷方式列表回桌面
+            // 桌面回待机；挑内容页 / 应用快捷方式列表 / 操作菜单回桌面
             Screen.DESKTOP -> _ui.update { it.copy(screen = Screen.STANDBY) }
+            Screen.DESKTOP_ACTIONS -> _ui.update { it.copy(screen = Screen.DESKTOP) }
             Screen.DESKTOP_PICK -> _ui.update { it.copy(screen = Screen.DESKTOP) }
             Screen.APP_SHORTCUTS -> _ui.update { it.copy(screen = Screen.DESKTOP) }
             Screen.MENU -> _ui.update { it.copy(screen = Screen.STANDBY) }
@@ -1469,6 +1550,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(screen = Screen.MENU, searchRow = 1) }
             }
             Screen.SEARCH_ENGINES -> _ui.update { it.copy(screen = Screen.SEARCH) }
+            // 看电视：退出选台回主菜单
+            Screen.TV -> _ui.update { it.copy(screen = Screen.MENU) }
         }
     }
 
@@ -3741,18 +3824,30 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     permission = PermissionState.DENIED,
                     contactsLoading = false,
                     contacts = emptyList(),
+                    systemContacts = emptyList(),
                     permissionRequestTick = 0
                 )
             }
         }
     }
 
+    /**
+     * 读取系统联系人并与本地 Room 联系人合并。
+     * v1.4.1 修（t-1）：以前这里直接 `contacts = list`（系统联系人），
+     * 一打开通讯录 / 授权回来重新读，就把本地添加的联系人整批盖没了——
+     * 「添加之后没有显示了」就是这条：新增后看到过，再进通讯录就消失。
+     */
     private fun loadContacts() {
         _ui.update { it.copy(contactsLoading = true) }
         viewModelScope.launch {
             val list = withContext(Dispatchers.IO) { queryContacts() }
             _ui.update {
-                it.copy(contacts = list, contactsLoading = false, contactIndex = 0)
+                it.copy(
+                    systemContacts = list,
+                    contacts = mergedContacts(it.localContacts, list),
+                    contactsLoading = false,
+                    contactIndex = 0
+                )
             }
         }
     }
@@ -4772,16 +4867,26 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         return localEntries + system
     }
 
-    /** 重新加载系统联系人并把本地联系人并进去（权限结果、本地数据变更后调用） */
-    private fun reloadMergedContacts() {
+    /**
+     * 重新加载本地 + 系统两份联系人并合并。
+     * 本地直接查 Room（不依赖 Flow 什么时候推到，避免保存后那一瞬还是旧表）；
+     * [select] 非空时把光标停到这个人身上，让刚保存的联系人立刻出现在屏幕里。
+     */
+    private fun reloadMergedContacts(select: ContactEntry? = null) {
         viewModelScope.launch {
+            val locals = withContext(Dispatchers.IO) { localContacts.all() }
             val system = withContext(Dispatchers.IO) { queryContacts() }
-            val locals = _ui.value.localContacts
+            val merged = mergedContacts(locals, system)
+            val target = select?.let { s ->
+                merged.indexOfFirst { it.name == s.name && it.number == s.number }
+            } ?: -1
             _ui.update {
                 it.copy(
-                    contacts = mergedContacts(locals, system),
+                    localContacts = locals,
+                    systemContacts = system,
+                    contacts = merged,
                     contactsLoading = false,
-                    contactIndex = 0
+                    contactIndex = if (target >= 0) target else it.contactIndex.coerceIn(0, (merged.size - 1).coerceAtLeast(0))
                 )
             }
         }
@@ -4932,8 +5037,15 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             showHint("已保存")
-            _ui.update { it.copy(screen = Screen.CONTACTS) }
-            reloadMergedContacts()
+            // 清掉搜索条件，免得之前残留的查询把刚保存的人滤掉；光标定位到刚保存的联系人
+            _ui.update { it.copy(screen = Screen.CONTACTS, contactQuery = "") }
+            reloadMergedContacts(
+                select = ContactEntry(
+                    name = finalName,
+                    number = finalNumber,
+                    searchDigits = ContactFilter.buildIndex(finalName)
+                )
+            )
         }
     }
 
@@ -5065,10 +5177,12 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         contactsPrefetched = true
         viewModelScope.launch {
             val system = withContext(Dispatchers.IO) { queryContacts() }
-            if (system.isEmpty()) return@launch
             _ui.update { state ->
-                // 本地那份以 Room 的 localContacts 为准，系统部分用刚读出来的一次性结果
-                state.copy(contacts = mergedContacts(state.localContacts, system))
+                // 本地那份以 Room 的 localContacts 为准，系统部分单独存下来
+                state.copy(
+                    systemContacts = system,
+                    contacts = mergedContacts(state.localContacts, system)
+                )
             }
         }
     }
@@ -5204,8 +5318,65 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update {
             it.copy(
                 screen = Screen.DESKTOP,
-                desktopIndex = it.desktopIndex.coerceIn(0, com.sage.keyphone.util.DesktopStore.SIZE - 1)
+                desktopIndex = it.desktopIndex.coerceIn(0, com.sage.keyphone.util.DesktopStore.SIZE - 1),
+                desktopActionIndex = 0
             )
+        }
+    }
+
+    /** 桌面左软键「操作」（v1.4.1）：进入菜单，光标停在第一项 */
+    private fun openDesktopActions() {
+        _ui.update {
+            it.copy(screen = Screen.DESKTOP_ACTIONS, desktopActionIndex = 0)
+        }
+    }
+
+    /**
+     * 执行桌面「操作」菜单光标所在的那一条（v1.4.1）。
+     * 视频 / 语音通话只对微信联系人快捷方式出现：点快捷方式已进入聊天页，
+     * 再由无障碍服务按校准好的 3 个位置自动点「+ → 视频通话 → 语音/视频通话」。
+     */
+    private fun runDesktopAction() {
+        val state = _ui.value
+        val action = state.desktopActions.getOrNull(state.desktopActionIndex) ?: return
+        val slot = state.desktopSlots.getOrNull(state.desktopIndex)
+        when (action.kind) {
+            DesktopAction.KIND_VIDEO, DesktopAction.KIND_VOICE -> {
+                val mode = if (action.kind == DesktopAction.KIND_VIDEO) {
+                    com.sage.keyphone.util.WxCall.Mode.VIDEO
+                } else {
+                    com.sage.keyphone.util.WxCall.Mode.VOICE
+                }
+                if (slot == null) {
+                    showHint("这一格是空的，先添加内容", HINT_LONG_MS)
+                    return
+                }
+                val app = getApplication<Application>()
+                // 先确认无障碍服务在跑：没开就直接把用户带到「设置 → 无障碍服务」那一页
+                if (!SageAccessibilityService.isConnected()) {
+                    refreshAccessibilityState()
+                    _ui.update { it.copy(screen = Screen.SETTINGS_ACCESSIBILITY, accessibilityIndex = 1) }
+                    showHint("先在「无障碍服务」开启辅助服务，再回来试快速通话", HINT_LONG_MS)
+                    return
+                }
+                _ui.update { it.copy(screen = Screen.DESKTOP) }
+                if (!com.sage.keyphone.util.WxCall.launchShortcut(app, slot)) {
+                    showHint("快捷方式打不开，可能微信已更新，请重新从微信「添加到桌面」", HINT_LONG_MS)
+                    return
+                }
+                if (!SageAccessibilityService.startWxCall(mode)) {
+                    showHint("辅助服务未连接，请到「设置 → 无障碍服务」重新开启", HINT_LONG_MS)
+                }
+            }
+            DesktopAction.KIND_OPEN -> {
+                if (slot == null) {
+                    _ui.update { it.copy(desktopIndex = state.desktopIndex) }
+                    openOrAddDesktopSlot(state.desktopIndex)
+                } else {
+                    _ui.update { it.copy(screen = Screen.DESKTOP) }
+                    launchDesktopSlot(slot)
+                }
+            }
         }
     }
 

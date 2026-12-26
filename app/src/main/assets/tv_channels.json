@@ -1,0 +1,244 @@
+{
+  "channels": [
+    {
+      "name": "CCTV1",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600001859"
+    },
+    {
+      "name": "CCTV2",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600001800"
+    },
+    {
+      "name": "CCTV3",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600001801"
+    },
+    {
+      "name": "CCTV4",
+      "url": "https://tv.cctv.com/live/cctv4/"
+    },
+    {
+      "name": "CCTV5",
+      "url": "https://tv.cctv.com/live/cctv5/"
+    },
+    {
+      "name": "CCTV5+",
+      "url": "https://tv.cctv.com/live/cctv5plus"
+    },
+    {
+      "name": "CCTV6",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600108442"
+    },
+    {
+      "name": "CCTV7",
+      "url": "https://tv.cctv.com/live/cctv7"
+    },
+    {
+      "name": "CCTV8",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600001803"
+    },
+    {
+      "name": "CCTV9",
+      "url": "https://tv.cctv.com/live/cctvjilu"
+    },
+    {
+      "name": "CCTV10",
+      "url": "https://tv.cctv.com/live/cctv10/"
+    },
+    {
+      "name": "CCTV11",
+      "url": "https://tv.cctv.com/live/cctv11/"
+    },
+    {
+      "name": "CCTV12",
+      "url": "https://tv.cctv.com/live/cctv12/"
+    },
+    {
+      "name": "CCTV13",
+      "url": "https://tv.cctv.com/live/cctv13/"
+    },
+    {
+      "name": "CCTV14",
+      "url": "https://tv.cctv.com/live/cctvchild/"
+    },
+    {
+      "name": "CCTV15",
+      "url": "https://tv.cctv.com/live/cctv15/"
+    },
+    {
+      "name": "CCTV16",
+      "url": "https://tv.cctv.com/live/cctv16/"
+    },
+    {
+      "name": "CCTV17",
+      "url": "https://tv.cctv.com/live/cctv17/"
+    },
+    {
+      "name": "CCTV4K",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002264"
+    },
+    {
+      "name": "CCTV风云剧场",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600099658"
+    },
+    {
+      "name": "CCTV第一剧场",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600099655"
+    },
+    {
+      "name": "CCTV怀旧剧场",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600099620"
+    },
+    {
+      "name": "四川卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002516"
+    },
+    {
+      "name": "北京卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002309"
+    },
+    {
+      "name": "江苏卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002521"
+    },
+    {
+      "name": "东方卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002483"
+    },
+    {
+      "name": "浙江卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002520"
+    },
+    {
+      "name": "湖南卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002475"
+    },
+    {
+      "name": "湖北卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002508"
+    },
+    {
+      "name": "广东卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002485"
+    },
+    {
+      "name": "广西卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002509"
+    },
+    {
+      "name": "黑龙江卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002498"
+    },
+    {
+      "name": "海南卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002506"
+    },
+    {
+      "name": "重庆卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002531"
+    },
+    {
+      "name": "深圳卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002481"
+    },
+    {
+      "name": "河南卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002525"
+    },
+    {
+      "name": "东南卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002484"
+    },
+    {
+      "name": "贵州卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002490"
+    },
+    {
+      "name": "江西卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002503"
+    },
+    {
+      "name": "辽宁卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002505"
+    },
+    {
+      "name": "安徽卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002532"
+    },
+    {
+      "name": "河北卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002493"
+    },
+    {
+      "name": "山东卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600002513"
+    },
+    {
+      "name": "天津卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600152137"
+    },
+    {
+      "name": "吉林卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600190405"
+    },
+    {
+      "name": "陕西卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600190400"
+    },
+    {
+      "name": "宁夏卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600190737"
+    },
+    {
+      "name": "内蒙古卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600190401"
+    },
+    {
+      "name": "云南卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600190402"
+    },
+    {
+      "name": "山西卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600190407"
+    },
+    {
+      "name": "青海卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600190406"
+    },
+    {
+      "name": "西藏卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600190403"
+    },
+    {
+      "name": "CETV1",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600171827"
+    },
+    {
+      "name": "新疆卫视",
+      "url": "https://www.yangshipin.cn/tv/home?pid=600152138"
+    },
+    {
+      "name": "成都新闻综合",
+      "url": "https://www.cditv.cn/show/4845-563.html"
+    },
+    {
+      "name": "成都经济资讯",
+      "url": "https://www.cditv.cn/show/4845-562.html"
+    },
+    {
+      "name": "成都都市生活",
+      "url": "https://www.cditv.cn/show/4845-561.html"
+    },
+    {
+      "name": "成都影视文艺",
+      "url": "https://www.cditv.cn/show/4845-560.html"
+    },
+    {
+      "name": "成都公共频道",
+      "url": "https://www.cditv.cn/show/4845-559.html"
+    },
+    {
+      "name": "成都少儿频道",
+      "url": "https://www.cditv.cn/show/4845-558.html"
+    }
+  ]
+}
