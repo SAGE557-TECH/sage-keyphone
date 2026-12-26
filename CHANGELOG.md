@@ -39,6 +39,11 @@
 - 移植 elder-launcher 的自动全屏思路：页面加载完注入脚本找 video → 通知原生侧向 WebView 补发 F 键 → keydown 里在用户手势上下文点全屏按钮 / 调 `requestFullscreen`，`onShowCustomView` 切全屏；带 1.5 秒循环与 DOM 变化监听兜底。
 - 新增 `INTERNET` 权限（只用于「看电视」与「更多应用」网页）；隐私政策与开源许可页同步更新。
 
+### 修复 · 候选包真机反馈（v1.4.1 第二版候选）
+
+- **快速通话进了聊天页没有任何提示 / 校准卡片不出来**：原实现要求 `rootInActiveWindow` 或微信窗口事件判定「微信在前台」，但 OPPO 等 ROM / 新版微信不暴露根节点也不给事件，判定一直失败并悄悄放弃（后台 Toast 也看不到）。现在前台判定只用于尽早开始，最多等 2.5 秒后无论判定结果都按「快捷方式已拉起微信」的固定延时继续出卡片 / 点击；`dispatchGesture` 被系统拒绝时给出明确 abort 原因；全流程写入 `SageCall` 日志（启动参数、前台信息、取点坐标、点击是否 accepted）便于 adb 定位。
+- **看电视不自动全屏**：真机新版 WebView 中 `dispatchKeyEvent(KEYCODE_F)` 的合成操作不一定算用户手势，`requestFullscreen()` / 点全屏按钮被拒。新增「右下角透明触区」：脚本找到 video 后在右下角放一个 72px 透明层，通知原生按归一化坐标向 WebView `dispatchTouchEvent` 一次真实 DOWN/UP（受信任触摸手势），触区 `touchstart` 里直接调用 `requestFullscreen()`；播放器有自己的全屏按钮（Video.js 等）时仍走按钮中心真实触摸。真实全屏后自动移除触区；调试构建开启 `WebContentsDebuggingEnabled`，`SageTv` 日志记录注入 / scan / 点击 / 全屏回调。
+
 ### 修复 · 搜索页 T9 与输入框冲突
 
 - T9 拼音输入时：左右键在候选字间移动、上下键翻候选页 / 跳音节组；没有拼音缓冲时：上下键在「引擎 / 关键词 / 搜索」三行移动、左右键换引擎。此前 `SEARCH` 被两条分支同时命中，上下键永远走候选翻页，左右键永远在换引擎，候选字切不动。

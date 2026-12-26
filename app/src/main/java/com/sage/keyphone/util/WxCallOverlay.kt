@@ -44,7 +44,7 @@ class WxCallOverlay(private val service: AccessibilityService) {
         message: String,
         onCancel: () -> Unit,
         onPick: ((Float, Float) -> Unit)? = null
-    ) {
+    ): Boolean {
         close()
         val root = object : FrameLayout(service) {
             private var touch: Pair<Float, Float>? = null
@@ -127,12 +127,14 @@ class WxCallOverlay(private val service: AccessibilityService) {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START }
-        runCatching { manager.addView(root, params) }.onFailure {
+        val added = runCatching { manager.addView(root, params) }.isSuccess
+        if (!added) {
             view = null
             onCancel()
-            return
+            return false
         }
         view = root
+        return true
     }
 
     private fun rounded(color: Int, radius: Int, stroke: Int = 0, strokeColor: Int = 0) =

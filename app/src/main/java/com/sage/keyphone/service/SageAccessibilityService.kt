@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import com.sage.keyphone.util.WxCall
@@ -56,12 +57,15 @@ class SageAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        Log.d(TAG, "service connected; eventTypes=${serviceInfo?.eventTypes} flags=${serviceInfo?.flags} " +
+            "pkgs=${serviceInfo?.packageNames?.joinToString()}")
     }
 
     /** 只收微信的窗口切换事件（配置里已限定包名）；别的什么都不看 */
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.packageName?.toString() == WxCall.WECHAT_PACKAGE) {
             lastWechatEventAt = SystemClock.elapsedRealtime()
+            Log.d(TAG, "wx event type=${event.eventType} cls=${event.className}")
         }
     }
 
@@ -102,6 +106,7 @@ class SageAccessibilityService : AccessibilityService() {
         }
         // 清掉旧时间：只认这次发起之后微信发来的窗口事件
         lastWechatEventAt = 0L
+        Log.d(TAG, "startWxCall mode=${mode.name} calibrated=${WxCallCalibration.hasValid(this)}")
         callJob = scope.launch { runWxCall(mode) }
         return true
     }
@@ -112,23 +117,28 @@ class SageAccessibilityService : AccessibilityService() {
                 throw WxAbort("请先解锁屏幕")
             }
             val saved = WxCallCalibration.load(this)
-            val timeout = if (saved == null) 12_000L else 9_000L
-            if (!awaitWechatForeground(timeout)) {
-                throw WxAbort("没等到微信聊天页：请从桌面微信联系人快捷方式发起")
-            }
-            // 等聊天页画稳：切页动画还没结束时点下去可能落空
-            delay(if (saved == null) 1500L else 1300L)
-            ensureWechatForeground()
+            Log.d(TAG, "run start mode=${mode.name} saved=${saved != null}")
+            // 前台判定只是「尽量早一点」：部分 ROM / 微信版本不暴露根节点、也不给窗口事件
+            // （v1.4.1 真机实测：进了聊天页但 rootInActiveWindow 为空、事件也没收到，
+            //  以前这里会等到超时直接放弃，所以连校准卡片都不出）。
+            // 现在最多等 2.5 秒；没等到也按「快捷方式已经成功拉起微信」继续走，
+            // 再留一段固定时间等聊天页画稳，然后照样出卡片 / 点击。
+            val seen = awaitWechatForeground(2500L)
+            logForeground("afterLaunch seen=$seen")
+            delay(if (seen) (if (saved == null) 1300L else 1100L) else 1700L)
             if (saved == null) calibrateAndDial(mode) else dialWithSavedPoints(mode, saved)
         } catch (e: CancellationException) {
             overlay.close()
+            Log.d(TAG, "cancelled")
             if (!destroying) toast("已取消快速通话")
             throw e
         } catch (e: WxAbort) {
             overlay.close()
+            Log.d(TAG, "abort: ${e.message}")
             toast(e.message ?: "快速通话失败", long = true)
         } catch (e: Exception) {
             overlay.close()
+            Log.d(TAG, "error", e)
             toast("快速通话失败：${e.message ?: "未知错误"}", long = true)
         } finally {
             overlay.close()
@@ -142,12 +152,13 @@ class SageAccessibilityService : AccessibilityService() {
         val confirmStep = if (mode == WxCall.Mode.VIDEO) WxCallCalibration.Step.VIDEO else WxCallCalibration.Step.VOICE
         val confirm = points[confirmStep] ?: throw WxAbort("校准数据不完整，请重新校准")
 
+        Log.d(TAG, "dial saved mode=${mode.name} plus=$plus entry=$entry confirm=$confirm")
         tap(plus)
         delay(950L)
-        ensureWechatForeground()
+        logForeground("after +")
         tap(entry)
         delay(900L)
-        ensureWechatForeground()
+        logForeground("after entry")
         tap(confirm)
         delay(450L)
         toast("已发出${mode.label}，等待微信接通")
@@ -170,7 +181,7 @@ class SageAccessibilityService : AccessibilityService() {
         points[WxCallCalibration.Step.PLUS] = plus
         tap(plus)
         delay(1100L)
-        ensureWechatForeground()
+        logForeground("after +")
 
         val entry = pickPoint(
             "快速通话校准 2/4",
@@ -179,7 +190,7 @@ class SageAccessibilityService : AccessibilityService() {
         points[WxCallCalibration.Step.ENTRY] = entry
         tap(entry)
         delay(1000L)
-        ensureWechatForeground()
+        logForeground("after entry")
 
         val voice = pickPoint(
             "快速通话校准 3/4",
@@ -208,12 +219,17 @@ class SageAccessibilityService : AccessibilityService() {
     /** 弹一张取点卡片，等用户点屏幕上的目标位置；取消则取消整个快速通话任务 */
     private suspend fun pickPoint(title: String, message: String): WxCallCalibration.Point {
         val point = suspendCancellableCoroutine { cont ->
-            overlay.show(
+            val shown = overlay.show(
                 title = title,
                 message = message,
                 onCancel = { callJob?.cancel() },
-                onPick = { x, y -> if (cont.isActive) cont.resume(WxCallCalibration.Point(x, y)) }
+                onPick = { x, y ->
+                    Log.d(TAG, "pick $title -> ($x, $y)")
+                    if (cont.isActive) cont.resume(WxCallCalibration.Point(x, y))
+                }
             )
+            Log.d(TAG, "overlay show '$title' -> $shown")
+            if (!shown) callJob?.cancel()
             cont.invokeOnCancellation { overlay.close() }
         }
         val (w, h) = screenSize()
@@ -228,20 +244,23 @@ class SageAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 80L))
             .build()
-        suspendCancellableCoroutine<Unit> { cont ->
-            val accepted = runCatching {
-                dispatchGesture(gesture, object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(Unit)
-                    }
+        val accepted = runCatching {
+            dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    Log.d(TAG, "tap completed (${point.x}, ${point.y})")
+                }
 
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(Unit)
-                    }
-                }, handler)
-            }.getOrDefault(false)
-            if (!accepted && cont.isActive) cont.resume(Unit)
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    Log.d(TAG, "tap cancelled (${point.x}, ${point.y})")
+                }
+            }, handler)
+        }.getOrDefault(false)
+        Log.d(TAG, "tap (${point.x}, ${point.y}) accepted=$accepted")
+        if (!accepted) {
+            throw WxAbort("系统拒绝模拟点击：请到系统设置把辅助服务关闭再打开一次")
         }
+        // 不等待回调：回调只写日志；固定给手势留执行时间
+        delay(120L)
     }
 
     private suspend fun awaitWechatForeground(timeoutMs: Long): Boolean {
@@ -253,8 +272,11 @@ class SageAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun ensureWechatForeground() {
-        if (!isWechatForeground()) throw WxAbort("微信已离开前台，操作已停止")
+    /** 诊断日志：只记录当前前台是谁，不再因为判定失败而中止流程（真机上微信节点树常为空） */
+    private fun logForeground(note: String) {
+        val rootPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        val age = if (lastWechatEventAt > 0L) SystemClock.elapsedRealtime() - lastWechatEventAt else -1L
+        Log.d(TAG, "$note rootPkg=$rootPkg lastWxEventAge=$age")
     }
 
     /**
@@ -284,6 +306,8 @@ class SageAccessibilityService : AccessibilityService() {
     private class WxAbort(message: String) : Exception(message)
 
     companion object {
+        private const val TAG = "SageCall"
+
         /** 服务实例；null 表示系统没绑定（未授权、被关闭或被回收） */
         @Volatile
         private var instance: SageAccessibilityService? = null

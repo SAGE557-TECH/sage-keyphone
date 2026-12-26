@@ -73,11 +73,45 @@ class TvPlayerActivity : ComponentActivity() {
   if (window.__sageTvInjected) { return; }
   window.__sageTvInjected = true;
   var fsDone = false, btnClicked = false, foundVideo = null, tryCount = 0, keyRequested = false, keyDispatched = false;
-  var MAX_TRY = 40;
+  var MAX_TRY = 40, tapCount = 0;
   function log(m){ try { SageTv.log(m); } catch(e) {} }
+  log('injected ' + location.href);
   document.addEventListener('fullscreenchange', function(){
     if (document.fullscreenElement) { fsDone = true; log('fullscreen on: ' + document.fullscreenElement.tagName); }
   });
+  function removeTapZone(){ var z = document.getElementById('__sage_tv_tap'); if (z) { try { z.remove(); } catch(e) {} } }
+  function ensureTapZone(){
+    if (fsDone || window.__sageTvFs) { removeTapZone(); return; }
+    if (document.getElementById('__sage_tv_tap')) return;
+    var z = document.createElement('div');
+    z.id = '__sage_tv_tap';
+    z.style.cssText = 'position:fixed;right:0;bottom:0;width:72px;height:72px;z-index:2147483646;background:rgba(0,0,0,0.001);';
+    function onTouch(e){
+      if (e && e.preventDefault) e.preventDefault();
+      if (e && e.stopPropagation) e.stopPropagation();
+      if (fsDone || window.__sageTvFs || document.fullscreenElement) return;
+      foundVideo = foundVideo || document.querySelector('video');
+      log('tap zone touched -> requestFs');
+      requestFs();
+    }
+    z.addEventListener('touchstart', onTouch, {passive: false});
+    z.addEventListener('click', onTouch, true);
+    (document.documentElement || document.body).appendChild(z);
+    log('tap zone added');
+  }
+  var lastZoneTap = 0;
+  function tryTapZone(){
+    if (fsDone || window.__sageTvFs) { removeTapZone(); return; }
+    ensureTapZone();
+    var now = Date.now();
+    if (now - lastZoneTap < 700) return;
+    lastZoneTap = now;
+    var fx = (window.innerWidth - 36) / window.innerWidth;
+    var fy = (window.innerHeight - 36) / window.innerHeight;
+    if (!(fx > 0 && fx < 1 && fy > 0 && fy < 1)) return;
+    log('tap zone fs @ ' + fx.toFixed(3) + ',' + fy.toFixed(3));
+    try { SageTv.tapFullscreen(fx, fy); } catch(e) {}
+  }
   function findContainer(v){
     var el = v;
     for (var i = 0; i < 5; i++) {
@@ -94,20 +128,36 @@ class TvPlayerActivity : ComponentActivity() {
     var box = findContainer(foundVideo);
     var sels = ['[title*="全屏"]','[aria-label*="全屏"]','.iqp-btn-fullscreen','.txp_btn_fullscreen',
       '.bpx-player-ctrl-full','.prism-fullscreen-btn','.ytp-fullscreen-button','.vjs-fullscreen-control',
-      '[class*="fullscreen"]','[class*="Fullscreen"]','[class*="player-full"]',
-      'button[title*="full"]','[aria-label*="fullscreen"]'];
+      '[class*="fullscreen"]','[class*="Fullscreen"]','[class*="full-screen"]','[class*="FullScreen"]',
+      '[class*="player-full"]','[class*="player-fullscreen"]','button[title*="full"]',
+      '[aria-label*="fullscreen"]','[aria-label*="Fullscreen"]'];
     for (var i = 0; i < sels.length; i++) {
       try {
         var el = box.querySelector(sels[i]);
-        if (el) {
-          var c = (el.className || '').toString();
-          if (/search|nav/i.test(c)) continue;
+        if (!el) continue;
+        var c = (el.className || '').toString();
+        if (/search|nav/i.test(c)) continue;
+        var r = el.getBoundingClientRect();
+        if (r.width > 4 && r.height > 4 && window.innerWidth > 0 && window.innerHeight > 0) {
+          // 真机（ColorOS / 新版 WebView）上 el.click() 不在手势上下文里，requestFullscreen 会被拒；
+          // 让原生侧按这个点在 WebView 上派发一次真实触摸（受信任手势），再触发全屏就稳了
+          var fx = (r.left + r.width / 2) / window.innerWidth;
+          var fy = (r.top + r.height / 2) / window.innerHeight;
+          if (fx > 0.01 && fx < 0.99 && fy > 0.01 && fy < 0.99) {
+            tapCount++;
+            log('tap fs ' + sels[i] + ' @ ' + fx.toFixed(3) + ',' + fy.toFixed(3) + ' #' + tapCount);
+            try { SageTv.tapFullscreen(fx, fy); } catch(e) { el.click(); }
+          } else {
+            el.click();
+            log('click fs(out of view) ' + sels[i]);
+          }
+        } else {
           el.click();
-          btnClicked = true;
           log('click fs ' + sels[i]);
-          setTimeout(function(){ if (!fsDone) btnClicked = false; }, 2500);
-          return true;
         }
+        btnClicked = true;
+        setTimeout(function(){ if (!fsDone) btnClicked = false; }, 2500);
+        return true;
       } catch(e) {}
     }
     return false;
@@ -132,6 +182,7 @@ class TvPlayerActivity : ComponentActivity() {
   function scan(){
     if (fsDone) return null;
     var list = document.querySelectorAll('video');
+    if (tryCount === 1) log('scan #1 videos=' + list.length);
     for (var i = 0; i < list.length; i++) {
       var v = list[i];
       if (!v.__sageTvSeen) {
@@ -161,11 +212,13 @@ class TvPlayerActivity : ComponentActivity() {
   }, true);
   function loop(){
     tryCount++;
-    if (window.__sageTvFs || fsDone) { setTimeout(loop, 2500); return; }
-    if (tryCount > MAX_TRY) return;
+    if (window.__sageTvFs || fsDone) { removeTapZone(); setTimeout(loop, 2500); return; }
+    if (tryCount > MAX_TRY) { removeTapZone(); return; }
     scan();
     if (foundVideo) {
-      clickFs();
+      // 先找页面自己的全屏按钮（Video.js / 各播放器）；找不到（例如央视频播放器没有按钮）
+      // 就靠右下角的透明触区 + 原生真实触摸触发 requestFullscreen
+      if (!clickFs()) tryTapZone();
       if (!fsDone && tryCount >= 2 && tryCount % 3 === 0) requestFs();
     }
     setTimeout(loop, 1500);
@@ -173,7 +226,7 @@ class TvPlayerActivity : ComponentActivity() {
   setTimeout(loop, 700);
   try {
     (new MutationObserver(function(){
-      if (!fsDone && !window.__sageTvFs) { scan(); if (foundVideo) clickFs(); }
+      if (!fsDone && !window.__sageTvFs) { scan(); if (foundVideo && !document.getElementById('__sage_tv_tap')) tryTapZone(); }
     })).observe(document.body || document.documentElement, { childList: true, subtree: true });
   } catch(e) {}
 })();
@@ -200,6 +253,9 @@ class TvPlayerActivity : ComponentActivity() {
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         content = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        if (com.sage.keyphone.BuildConfig.DEBUG) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
         root.addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         webView = WebView(this).apply {
@@ -327,6 +383,7 @@ class TvPlayerActivity : ComponentActivity() {
         if (fullscreenActive || !::webView.isInitialized) return
         if (fullscreenAttempts >= MAX_FULLSCREEN_TRY) return
         fullscreenAttempts++
+        Log.d(TAG, "dispatch F key attempt #$fullscreenAttempts")
         runCatching {
             webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F))
             webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F))
@@ -420,9 +477,40 @@ class TvPlayerActivity : ComponentActivity() {
         @JavascriptInterface
         fun onVideoPlaying() {
             runOnUiThread {
+                Log.d(TAG, "onVideoPlaying -> dispatch F (fullscreen=$fullscreenActive)")
                 if (!fullscreenActive) dispatchFullscreenKey()
             }
         }
+
+        /**
+         * 脚本找到全屏按钮后，把按钮中心（视口归一化坐标 0~1）交给原生侧，
+         * 由原生在 WebView 上派发一次真实触摸——真机新版 WebView 只认受信任手势调用全屏。
+         */
+        @JavascriptInterface
+        fun tapFullscreen(fx: Double, fy: Double) {
+            Log.d(TAG, "[JS→Android] tapFullscreen($fx, $fy)")
+            runOnUiThread { tapWebViewAt(fx, fy) }
+        }
+    }
+
+    private fun tapWebViewAt(fx: Double, fy: Double) {
+        if (!::webView.isInitialized || fullscreenActive) return
+        val w = webView.width
+        val h = webView.height
+        if (w <= 0 || h <= 0) return
+        val x = (fx.coerceIn(0.0, 1.0) * w).toFloat()
+        val y = (fy.coerceIn(0.0, 1.0) * h).toFloat()
+        val downTime = android.os.SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+        val accepted = runCatching { webView.dispatchTouchEvent(down) }.getOrDefault(false)
+        down.recycle()
+        Log.d(TAG, "tapWebViewAt($x, $y) in ${w}x$h downAccepted=$accepted")
+        keyHandler.postDelayed({
+            if (!::webView.isInitialized || fullscreenActive || isDestroyed) return@postDelayed
+            val up = MotionEvent.obtain(downTime, downTime + 60L, MotionEvent.ACTION_UP, x, y, 0)
+            runCatching { webView.dispatchTouchEvent(up) }
+            up.recycle()
+        }, 60L)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
