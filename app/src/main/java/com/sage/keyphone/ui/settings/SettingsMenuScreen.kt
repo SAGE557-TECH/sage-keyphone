@@ -76,6 +76,9 @@ private fun settingCategorySummary(index: Int, ui: UiState): String = when (inde
     9 -> if (ui.quickContacts.isEmpty()) "未设置" else "已设 ${ui.quickContacts.size} 个"
     // v1.3.8：数据备份
     10 -> "导出 / 导入"
+    // v1.4.1：快速通话后台设置摘要（一眼看出开没开、等多久）
+    11 -> if (!ui.wxCallEnabled) "已关闭"
+    else "已开启 · ${com.sage.keyphone.util.WxCallSettings.delayLabel(ui.wxCallDelayIndex)}"
     // 新增分类忘了补分支时给空串，不要拿版本号兜底：那会让人以为某项变成「v1.3.2」了
     else -> ""
 }

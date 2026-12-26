@@ -62,6 +62,8 @@ enum class Screen {
     SETTINGS_CHANGELOG,
     /** v1.3.8：数据备份——导出 / 导入（联系人、笔记、通话、桌面、设置） */
     SETTINGS_BACKUP,
+    /** v1.4.1：快速通话后台设置（开关 / 等待时间 / 校准 / 电池白名单 / 后台运行引导） */
+    SETTINGS_WX_CALL,
     /** v1.2.0：真实文件浏览（从主菜单进入，原设置里的「文件管理」上移） */
     FILE_MANAGER,
     TOOLS,
@@ -281,8 +283,20 @@ val SETTING_CATEGORIES: List<String> = listOf(
     "声音与振动", "情景模式", "显示设置", "网络与连接", "电池与省电", "语音播报",
     "存储", "关于", "无障碍服务", "常用联系人",
     // v1.3.8：备份与恢复
-    "数据备份"
+    "数据备份",
+    // v1.4.1：快速通话后台设置（开关 / 等待档位 / 校准 / 后台保活）
+    "快速通话"
 )
+
+/**
+ * 快速通话设置页六行（v1.4.1）：
+ * 0 总开关、1 等待时间档位、2 校准状态（只读）、3 清除并重新校准、
+ * 4 电池优化白名单、5 后台运行设置（应用详情：自启动 / 后台锁定）
+ */
+val WX_CALL_ROWS: List<String> = listOf(
+    "快速通话", "等待时间", "校准状态", "重新校准", "电池优化", "后台运行设置"
+)
+const val WX_CALL_ROW_COUNT: Int = 6
 
 /** 语音播报页两行：总开关（可切）、引擎状态（只读，念出来也没意义） */
 val TTS_ROWS: List<String> = listOf("语音播报", "引擎状态")
@@ -572,6 +586,17 @@ data class UiState(
     // ---- 设置：数据备份（v1.3.8） ----
     /** 备份页光标：0 导出、1 导入 */
     val backupIndex: Int = 0,
+    // ---- 设置：快速通话（v1.4.1） ----
+    /** 快速通话设置页光标（0~5） */
+    val wxCallIndex: Int = 0,
+    /** 快速通话总开关：关掉后桌面「操作」不再显示视频/语音通话 */
+    val wxCallEnabled: Boolean = true,
+    /** 等待时间档位（见 WxCallSettings.DELAY_LABELS，默认 1 = 1 秒） */
+    val wxCallDelayIndex: Int = 1,
+    /** 本机 4 个校准点是否有效（签名一致） */
+    val wxCallCalibrated: Boolean = false,
+    /** 本应用是否已在系统电池优化白名单里 */
+    val batteryOptimizationIgnored: Boolean = false,
     /** 选导出位置的信号：页面 LaunchedEffect 监听到后拉起 CreateDocument */
     val backupExportTick: Int = 0,
     /** 选导入文件的信号：页面 LaunchedEffect 监听到后拉起 OpenDocument */
@@ -976,8 +1001,11 @@ data class UiState(
                 slot.packageName == com.sage.keyphone.util.WxCall.WECHAT_PACKAGE
             return buildList {
                 if (isWechat) {
-                    add(DesktopAction(DesktopAction.KIND_VIDEO, "视频通话"))
-                    add(DesktopAction(DesktopAction.KIND_VOICE, "语音通话"))
+                    // 总开关（设置 → 快速通话）关闭时只保留「打开聊天」
+                    if (wxCallEnabled) {
+                        add(DesktopAction(DesktopAction.KIND_VIDEO, "视频通话"))
+                        add(DesktopAction(DesktopAction.KIND_VOICE, "语音通话"))
+                    }
                     add(DesktopAction(DesktopAction.KIND_OPEN, "打开聊天"))
                 } else {
                     add(DesktopAction(DesktopAction.KIND_OPEN, "打开"))
@@ -1241,6 +1269,8 @@ data class UiState(
             // 付款码页中键 = 换一张图
             Screen.DESKTOP_PICK -> "放这里"
             Screen.DESKTOP_ACTIONS -> "执行"
+            // 快速通话设置：六行里只有「校准状态」是只读的，其余按下去都有动作
+            Screen.SETTINGS_WX_CALL -> if (wxCallIndex == 2) " " else "执行"
             Screen.APP_SHORTCUTS -> "打开"
             Screen.UNIT_CONVERTER, Screen.SMS_DETAIL -> " "
             // 显示设置各行动作不同：3 壁纸开关、4 选壁纸、5/6 布局锁

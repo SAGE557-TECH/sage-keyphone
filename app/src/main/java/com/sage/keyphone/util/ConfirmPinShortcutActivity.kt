@@ -52,6 +52,19 @@ class ConfirmPinShortcutActivity : Activity() {
                         "添加失败，请重新操作",
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
+                } else {
+                    // v1.4.1 修：用户明确点了「添加」——若这个快捷方式以前在桌面删过（在黑名单里），
+                    // 用 forceKeys 强制解除屏蔽再立即同步进桌面。这是唯一的「明确添加意图」入口：
+                    // 即使系统里 pinned 早已存在（微信重加同一联系人、id 不变），也必须覆盖删除记忆。
+                    val info = runCatching { request.shortcutInfo }.getOrNull()
+                    val pkg = info?.`package`.orEmpty()
+                    val id = info?.id.orEmpty()
+                    val force = if (pkg.isNotEmpty() && id.isNotEmpty()) {
+                        listOf(ShortcutKit.keyOf(pkg, id))
+                    } else {
+                        emptyList()
+                    }
+                    runCatching { ShortcutKit.syncPinned(this@ConfirmPinShortcutActivity, force) }
                 }
                 finish()
             }

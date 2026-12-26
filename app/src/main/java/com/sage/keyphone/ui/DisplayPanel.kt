@@ -109,6 +109,7 @@ import com.sage.keyphone.ui.tools.NoteEditScreen
 import com.sage.keyphone.ui.about.AboutScreen
 import com.sage.keyphone.ui.settings.AccessibilitySettingsScreen
 import com.sage.keyphone.ui.settings.BackupScreen
+import com.sage.keyphone.ui.settings.WxCallSettingsScreen
 import com.sage.keyphone.ui.settings.BatterySettingsScreen
 import com.sage.keyphone.ui.settings.ChangelogScreen
 import com.sage.keyphone.ui.settings.DisplaySettingsScreen
@@ -271,6 +272,8 @@ private fun ScreenContent(
         Screen.SETTINGS_TTS -> TtsSettingsScreen(ui)
         Screen.SETTINGS_ACCESSIBILITY -> AccessibilitySettingsScreen(ui)
         Screen.SETTINGS_BACKUP -> BackupScreen(ui)
+        // v1.4.1：快速通话后台设置（开关 / 等待档位 / 校准 / 电池白名单 / 后台运行）
+        Screen.SETTINGS_WX_CALL -> WxCallSettingsScreen(ui)
         Screen.SETTINGS_CHANGELOG -> ChangelogScreen(ui)
         Screen.FILE_MANAGER -> FileManagerScreen(ui)
         Screen.STORAGE -> StorageScreen(ui)

@@ -307,7 +307,7 @@ else
 fi
 
 printf '\n  SHA-256：\n'
-(cd dist && sha256sum "$OUT_NAME" | sed 's/^/      /')
+(cd "$CANDIDATE_DIR" && sha256sum *.apk | sed 's/^/      /')
 
 # ---------------------------------------------------------------- 后续步骤
 

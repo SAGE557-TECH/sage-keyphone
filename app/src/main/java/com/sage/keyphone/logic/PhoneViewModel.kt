@@ -153,6 +153,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             // v1.4.0：启动就读一次存储占用——设置页「存储」摘要不再先闪一个 0.0G，
             // 等用户点进存储页才变成真值
             refreshStorage()
+            // v1.4.1：快速通话设置值（开关 / 等待档位 / 校准状态 / 电池优化白名单）
+            refreshWxCallState()
         }
 
         // v1.4.0：应用列表后台预热。首次点「我的应用」时列表已在内存里，不用再等扫描
@@ -567,6 +569,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SETTINGS_BATTERY -> moveBattery(step)
             Screen.SETTINGS_TTS -> moveTts(step)
             Screen.SETTINGS_BACKUP -> moveBackup(step)
+            // v1.4.1：快速通话设置页六行上下移动
+            Screen.SETTINGS_WX_CALL -> _ui.update {
+                it.copy(wxCallIndex = wrap(it.wxCallIndex + step, WX_CALL_ROW_COUNT))
+            }
             Screen.FILE_MANAGER -> if (!moveFileMenu(step)) moveFile(step)
             Screen.APP_MORE -> moveMoreApp(step)
             // 桌面：3×3 九格四向移动（环绕）
@@ -681,6 +687,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.MUSIC_PLAYER -> seekMusic(step * 10)
             // 视频：左右键按 10 秒为单位调整进度
             Screen.VIDEO_PLAYER -> seekVideo(step * 10)
+            // v1.4.1：快速通话设置——等待时间档位用左右键调（与 OK 循环同一条逻辑）
+            Screen.SETTINGS_WX_CALL -> if (_ui.value.wxCallIndex == 1) shiftWxCallDelay(step)
             Screen.GALLERY_VIEW -> shiftGallery(step)
             // 输入界面：左右键在候选字之间挪光标
             Screen.MESSAGE_COMPOSER, Screen.NOTE_EDIT -> moveCandidate(step)
@@ -788,6 +796,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SETTINGS_CHANGELOG -> Unit
             // 数据备份：导出 / 导入
             Screen.SETTINGS_BACKUP -> activateBackupRow()
+            // v1.4.1：快速通话后台设置六行
+            Screen.SETTINGS_WX_CALL -> activateWxCallRow()
             Screen.FILE_MANAGER -> if (confirmFileMenu()) Unit else openSelectedFile()
             Screen.APP_MORE -> openMoreApp(_ui.value.moreAppIndex)
             // 空格位：把光标那格变成「挑人」状态
@@ -913,6 +923,9 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(changelogIndex = index.coerceIn(0, (Changelog.rows.size - 1).coerceAtLeast(0)))
             }
             Screen.SETTINGS_BACKUP -> _ui.update { it.copy(backupIndex = index.coerceIn(0, 1)) }
+            Screen.SETTINGS_WX_CALL -> _ui.update {
+                it.copy(wxCallIndex = index.coerceIn(0, WX_CALL_ROW_COUNT - 1))
+            }
             Screen.SETTINGS_DISPLAY -> _ui.update { it.copy(displayIndex = index.coerceIn(0, DISPLAY_ROW_COUNT - 1)) }
             Screen.SETTINGS_QUICK -> _ui.update {
                 it.copy(quickSettingIndex = index.coerceIn(0, com.sage.keyphone.util.QuickContacts.SLOTS - 1))
@@ -1470,7 +1483,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             }
             Screen.SETTINGS_SOUND, Screen.SETTINGS_PROFILE, Screen.SETTINGS_DISPLAY,
             Screen.SETTINGS_NETWORK, Screen.SETTINGS_BATTERY, Screen.SETTINGS_TTS,
-            Screen.SETTINGS_ACCESSIBILITY, Screen.SETTINGS_CHANGELOG, Screen.SETTINGS_BACKUP ->
+            Screen.SETTINGS_ACCESSIBILITY, Screen.SETTINGS_CHANGELOG, Screen.SETTINGS_BACKUP,
+            Screen.SETTINGS_WX_CALL ->
                 _ui.update { it.copy(screen = Screen.SETTINGS) }
             // v1.2.0：存储与关于搬进设置，返回退回设置而不是主菜单
             Screen.STORAGE -> _ui.update { it.copy(screen = Screen.SETTINGS) }
@@ -2182,6 +2196,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             8 -> Screen.SETTINGS_ACCESSIBILITY
             9 -> Screen.SETTINGS_QUICK
             10 -> Screen.SETTINGS_BACKUP
+            11 -> Screen.SETTINGS_WX_CALL
             else -> Screen.SETTINGS_QUICK
         }
         _ui.update {
@@ -2194,6 +2209,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                 batteryIndex = if (target == Screen.SETTINGS_BATTERY) 0 else it.batteryIndex,
                 ttsIndex = if (target == Screen.SETTINGS_TTS) 0 else it.ttsIndex,
                 backupIndex = if (target == Screen.SETTINGS_BACKUP) 0 else it.backupIndex,
+                // v1.4.1：快速通话设置每次从第一行开始
+                wxCallIndex = if (target == Screen.SETTINGS_WX_CALL) 0 else it.wxCallIndex,
                 accessibilityIndex = if (target == Screen.SETTINGS_ACCESSIBILITY) 0 else it.accessibilityIndex,
                 // 每次进更新日志都从最新版本的第一行开始，不记忆上次看到哪
                 changelogIndex = if (target == Screen.SETTINGS_CHANGELOG) 0 else it.changelogIndex,
@@ -2205,6 +2222,79 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         if (target == Screen.SETTINGS_NETWORK) refreshNetwork()
         if (target == Screen.SETTINGS_BATTERY) refreshBattery()
         if (target == Screen.SETTINGS_ACCESSIBILITY) refreshAccessibilityState()
+        if (target == Screen.SETTINGS_WX_CALL) refreshWxCallState()
+    }
+
+    // ---------------------------------------------------------------- 快速通话设置（v1.4.1）
+
+    /** 从真实状态刷新快速通话设置页要显示的值：开关/等待档位/校准是否有效/电池优化白名单 */
+    private fun refreshWxCallState() {
+        val app = getApplication<Application>()
+        val prefs = settingsPrefs
+        val ignoring = runCatching {
+            val pm = app.getSystemService(android.os.PowerManager::class.java)
+            pm?.isIgnoringBatteryOptimizations(app.packageName) == true
+        }.getOrDefault(false)
+        _ui.update {
+            it.copy(
+                wxCallEnabled = prefs.getBoolean(
+                    com.sage.keyphone.util.WxCallSettings.KEY_ENABLED, true
+                ),
+                wxCallDelayIndex = prefs.getInt(
+                    com.sage.keyphone.util.WxCallSettings.KEY_DELAY_INDEX,
+                    com.sage.keyphone.util.WxCallSettings.DEFAULT_DELAY_INDEX
+                ).coerceIn(0, com.sage.keyphone.util.WxCallSettings.DELAY_MS.size - 1),
+                wxCallCalibrated = com.sage.keyphone.util.WxCallCalibration.hasValid(app),
+                batteryOptimizationIgnored = ignoring
+            )
+        }
+    }
+
+    /** 设置页「快速通话」六行的确认动作 */
+    private fun activateWxCallRow() {
+        val state = _ui.value
+        val app = getApplication<Application>()
+        when (state.wxCallIndex) {
+            0 -> {
+                val next = !state.wxCallEnabled
+                settingsPrefs.edit()
+                    .putBoolean(com.sage.keyphone.util.WxCallSettings.KEY_ENABLED, next)
+                    .apply()
+                _ui.update { it.copy(wxCallEnabled = next) }
+                showHint(if (next) "快速通话已开启" else "快速通话已关闭（桌面操作里不再显示通话项）")
+            }
+            1 -> shiftWxCallDelay(1)
+            2 -> Unit // 校准状态只读
+            3 -> {
+                com.sage.keyphone.util.WxCallCalibration.clear(app)
+                refreshWxCallState()
+                showHint("已清除校准，下次视频/语音通话会按提示重新校准", HINT_LONG_MS)
+            }
+            4 -> {
+                if (state.batteryOptimizationIgnored) {
+                    showHint("已在电池优化白名单里，无需重复设置")
+                } else if (SystemIntents.requestIgnoreBatteryOptimizations(app)) {
+                    showHint("请在弹出的系统页里选择「允许」", HINT_LONG_MS)
+                } else {
+                    showHint("本机没有电池优化设置页", HINT_LONG_MS)
+                }
+            }
+            5 -> {
+                SystemIntents.openAppSettings(app)
+                showHint("在应用详情里允许自启动 / 后台运行，并锁定后台", HINT_LONG_MS)
+            }
+        }
+    }
+
+    /** 等待时间档位循环：0.5 / 1 / 1.5 / 2.5 秒（默认 1 秒） */
+    private fun shiftWxCallDelay(step: Int) {
+        val size = com.sage.keyphone.util.WxCallSettings.DELAY_MS.size
+        val next = wrap(_ui.value.wxCallDelayIndex + step, size)
+        settingsPrefs.edit()
+            .putInt(com.sage.keyphone.util.WxCallSettings.KEY_DELAY_INDEX, next)
+            .apply()
+        _ui.update { it.copy(wxCallDelayIndex = next) }
+        showHint("等待时间：${com.sage.keyphone.util.WxCallSettings.delayLabel(next)}")
     }
 
     // ---------------------------------------------------------------- 无障碍（v1.1.0）
@@ -4624,7 +4714,7 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
             state.screen == Screen.SETTINGS_DISPLAY || state.screen == Screen.SETTINGS_NETWORK ||
             state.screen == Screen.SETTINGS_BATTERY || state.screen == Screen.SETTINGS_TTS ||
             state.screen == Screen.SETTINGS_ACCESSIBILITY || state.screen == Screen.SETTINGS_CHANGELOG ||
-            state.screen == Screen.SETTINGS_BACKUP ||
+            state.screen == Screen.SETTINGS_BACKUP || state.screen == Screen.SETTINGS_WX_CALL ||
             state.screen == Screen.SETTINGS_QUICK || state.screen == Screen.SETTINGS_QUICK_PICK
         ) {
             back()
@@ -4737,6 +4827,8 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         refreshStatusBar()
         // 无障碍授权同样是在系统设置里改的，回到前台必须重读，否则设置页永远显示「未开启」
         refreshAccessibilityState()
+        // v1.4.1：从电池优化系统页回来、或校准状态变化后，快速通话设置页要跟着刷新
+        refreshWxCallState()
         when (state.screen) {
             Screen.SETTINGS_NETWORK -> refreshNetwork()
             Screen.STORAGE -> refreshStorage()
@@ -5352,6 +5444,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
                 val app = getApplication<Application>()
+                if (!com.sage.keyphone.util.WxCallSettings.enabled(app)) {
+                    showHint("快速通话已关闭，可在「设置 → 快速通话」开启", HINT_LONG_MS)
+                    return
+                }
                 // 先确认无障碍服务在跑：没开就直接把用户带到「设置 → 无障碍服务」那一页
                 if (!SageAccessibilityService.isConnected()) {
                     refreshAccessibilityState()
@@ -5360,11 +5456,16 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
                 _ui.update { it.copy(screen = Screen.DESKTOP) }
+                // v1.4.1 提速：给无障碍服务一个「本应用马上要切后台」的发起标记，
+                // 它看到 onPause 就知道微信已被拉起，只等设置里的等待档位（默认 1 秒）
+                com.sage.keyphone.util.WxCall.noteLaunch()
                 if (!com.sage.keyphone.util.WxCall.launchShortcut(app, slot)) {
+                    com.sage.keyphone.util.WxCall.clearLaunch()
                     showHint("快捷方式打不开，可能微信已更新，请重新从微信「添加到桌面」", HINT_LONG_MS)
                     return
                 }
                 if (!SageAccessibilityService.startWxCall(mode)) {
+                    com.sage.keyphone.util.WxCall.clearLaunch()
                     showHint("辅助服务未连接，请到「设置 → 无障碍服务」重新开启", HINT_LONG_MS)
                 }
             }
@@ -5500,11 +5601,10 @@ class PhoneViewModel(application: Application) : AndroidViewModel(application) {
         onDesktopStoreChanged()
     }
 
-    /** 收到快捷方式数据变化后刷新桌面格子 */
+    /** 收到快捷方式数据变化后刷新桌面格子（内容没变就不触发重组） */
     fun onDesktopStoreChanged() {
-        _ui.update {
-            it.copy(desktopSlots = com.sage.keyphone.util.DesktopStore.load(getApplication()))
-        }
+        val slots = com.sage.keyphone.util.DesktopStore.load(getApplication())
+        _ui.update { if (it.desktopSlots == slots) it else it.copy(desktopSlots = slots) }
     }
 
     /** 删除光标所在的桌面格（右软键或长按 OK 触发）；布局锁定时不动 */

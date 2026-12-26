@@ -222,6 +222,28 @@ object SystemIntents {
         }
     }
 
+    /**
+     * 引导加入电池优化白名单（v1.4.1 快速通话后台保活）。
+     * 先发 ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS（需 Manifest 声明
+     * REQUEST_IGNORE_BATTERY_OPTIMIZATIONS，系统弹确认框）；个别精简 ROM 没这个
+     * Activity 时退回电池优化列表页让用户自己勾。
+     */
+    fun requestIgnoreBatteryOptimizations(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        val app = context.applicationContext
+        val direct = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.fromParts("package", app.packageName, null)
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { app.startActivity(direct) }.isSuccess) return true
+        return runCatching {
+            app.startActivity(
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+    }
+
     /** 跳本应用详情页，供通讯录权限被拒后引导用户手动开启 */
     fun openAppSettings(context: Context) {
         val intent = Intent(

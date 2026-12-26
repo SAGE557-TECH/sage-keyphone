@@ -56,6 +56,16 @@
 - 现在系统联系人单独存 `systemContacts`，合并只做「本地 Room + 系统」；`loadContacts` / 预取 / 备份导入后都走同一份合并逻辑。
 - 保存联系人后清掉残留搜索条件，并把光标定位到刚保存的联系人（`reloadMergedContacts(select = ...)`）；`reloadMergedContacts` 改为同时现查 Room 与系统联系人，不再等 Flow 推送时机。
 
+### 修复 · 微信联系人「添加到桌面」又没起效（v1.4.1 第三版候选）
+
+- **为什么会有黑名单**：系统侧 pinned shortcut 的真值在 `ShortcutManager`（默认桌面只能读，**没有 API 删除别的应用钉的项**），本地侧真值在 `DesktopStore` 九格。`syncPinned()` 每次回前台把「系统有、本地没有」的补进空位；用户删桌面格只删了本地记录，系统 pin 还在，下次同步立刻被补回来 —— 表现为「删不掉」。于是加了 `KEY_IGNORED` 当墓碑（tombstone）跳过它。它跟微信、跟拦截无关，纯粹是为了让删除生效。
+- **它怎么坏掉的**：墓碑是永久记忆，只有「用户明确重新添加」才该清除。微信重加同一联系人时若系统 pin 还在，确认页可能不再弹出，只走 `onShortcutsChanged`；回调又原本只在 `onResume/onPause` 之间注册，后台收不到 → 黑名单永远解不开，桌面永远不显示。
+- 现在：回调改 `onCreate/onDestroy` 常驻；`syncPinned(forceKeys=...)` 由确认页 `accept()` 传入，用户点过「添加」就强制解除墓碑；另用 `KEY_SEEN_PINNED` 记录上次见过的 pinned 做差量，只有**新出现**的 pin 才自动解除。首次同步（老版本升级、seen 缺失）只建基线不清黑名单，避免老用户删掉的格子集体复活。
+- `onShortcutsChanged` 不再对全部 pinned 无条件解除黑名单：回调给的是该包的**完整列表**（不是变化差量），微信更新任意一个动态快捷方式都会把删掉的格子一起复活。
+- 广播路径（`INSTALL_SHORTCUT`）与 pinned 路径统一到同一个 key：`add()` 现在会查 `pinnedKeyForIntent`，命中的格子带上真实 `shortcutId`，既解得开墓碑，也不会被下一轮 `syncPinned` 当成缺项补出重复格。
+- **顺带修掉一个更严重的实时问题**：真机日志显示 `onShortcutsChanged` 会以约 170ms 的周期不停回调同一份列表，每次都触发 `getShortcuts` + 写 prefs + Compose 重组，形成自激循环，主线程被打断、桌面图标退化成文字占位、启动变慢。回调现在按内容签名去重（内容没变就不做任何同步），`onDesktopStoreChanged()` 也只在九格内容真的变化时更新状态。
+- 发布脚本修正：构建阶段的 SHA-256 改为打印 `dist/candidate` 下的产物（原来指向 `dist/` 的正式包，路径不存在）。
+
 ## [v1.4.0] - 2026-12-25 — MIUIx 组件库、显示区触摸、SAGE 搜索 Lite、存储/应用列表修复
 
 `versionName = 1.4.0`、`versionCode = 140`。

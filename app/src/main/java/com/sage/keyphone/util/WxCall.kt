@@ -2,6 +2,7 @@ package com.sage.keyphone.util
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.WindowManager
@@ -24,12 +25,78 @@ object WxCall {
         VIDEO("视频通话")
     }
 
+    // ---- 启动信号（v1.4.1 提速）：靠「本应用切到后台」判断微信已被拉起，不再盲等 2.5 秒 ----
+
+    /** 最近一次发起快速通话（拉起微信快捷方式）的时刻，0 表示没有进行中的发起 */
+    @Volatile
+    private var launchAtMs = 0L
+
+    /** 发起后本应用 onPause 的时刻（= 微信/系统界面接管了前台）；0 表示还没观察到 */
+    @Volatile
+    var hostPausedAtMs: Long = 0L
+        private set
+
+    /** 拉起微信前调用：记下发起时刻并清掉上一次的切换记录 */
+    fun noteLaunch() {
+        launchAtMs = SystemClock.elapsedRealtime()
+        hostPausedAtMs = 0L
+    }
+
+    /** MainActivity.onPause 调用：只有刚发起过快速通话（5 秒内）才把这次切后台算作信号 */
+    fun noteHostPause() {
+        val launch = launchAtMs
+        if (launch <= 0L || hostPausedAtMs > 0L) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - launch in 0..5_000L) hostPausedAtMs = now
+    }
+
+    /** 当前发起的时刻（无发起的返回 0）；服务用于「没等到任何信号」时的兜底计时 */
+    fun launchAt(): Long = launchAtMs
+
+    /** 一次快速通话结束（成功、失败或取消）后调用，避免下次正常切后台被误当信号 */
+    fun clearLaunch() {
+        launchAtMs = 0L
+        hostPausedAtMs = 0L
+    }
+
     /**
      * 打开这一次快速通话的微信聊天页（微信联系人快捷方式）。
      * 与桌面普通打开快捷方式走同一条 [ShortcutKit.launch]；失败返回 false。
      */
     fun launchShortcut(context: Context, slot: DesktopSlot): Boolean =
         ShortcutKit.launch(context, slot)
+}
+
+/**
+ * 快速通话的后台设置（v1.4.1）：与 ViewModel 的 retrophone_settings 同一份 SharedPreferences。
+ *
+ * - [enabled]：总开关；关闭后桌面的「操作」菜单不再出现视频/语音通话
+ * - [DELAY_MS] / [delayLabel]：检测到切到微信后等多久再出校准卡片 / 点击。
+ *   真机微信冷启动慢时可以调大；默认 1 秒（原来固定 2.5 秒 + 1.7 秒，总 4 秒多）
+ */
+object WxCallSettings {
+    const val PREFS = "retrophone_settings"
+    const val KEY_ENABLED = "wx_call_enabled"
+    const val KEY_DELAY_INDEX = "wx_call_delay_index"
+    const val KEY_CALIBRATION = "sage_wx_call" // 真实校准存在 WxCallCalibration 的独立文件里
+
+    val DELAY_MS: List<Long> = listOf(500L, 1000L, 1500L, 2500L)
+    val DELAY_LABELS: List<String> = listOf("0.5 秒", "1 秒", "1.5 秒", "2.5 秒")
+    const val DEFAULT_DELAY_INDEX: Int = 1
+
+    fun enabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, true)
+
+    fun delayIndex(context: Context): Int {
+        val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_DELAY_INDEX, DEFAULT_DELAY_INDEX)
+        return raw.coerceIn(0, DELAY_MS.size - 1)
+    }
+
+    fun delayMs(context: Context): Long = DELAY_MS[delayIndex(context)]
+
+    fun delayLabel(index: Int): String = DELAY_LABELS[index.coerceIn(0, DELAY_LABELS.size - 1)]
 }
 
 /**

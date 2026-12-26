@@ -9,6 +9,9 @@
     -->
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp" />
 
+    <!-- v1.4.1：「快速通话 · 电池优化」引导用户把本应用加入电池优化白名单（系统弹确认框，无运行时权限） -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
     <!-- 拨号：默认只走 ACTION_DIAL；CALL_PHONE 仅供「直接拨号」开启后运行时申请 -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />

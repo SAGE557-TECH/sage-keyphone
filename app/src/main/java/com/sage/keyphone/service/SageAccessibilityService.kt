@@ -18,6 +18,7 @@ import android.widget.Toast
 import com.sage.keyphone.util.WxCall
 import com.sage.keyphone.util.WxCallCalibration
 import com.sage.keyphone.util.WxCallOverlay
+import com.sage.keyphone.util.WxCallSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -117,15 +118,34 @@ class SageAccessibilityService : AccessibilityService() {
                 throw WxAbort("请先解锁屏幕")
             }
             val saved = WxCallCalibration.load(this)
-            Log.d(TAG, "run start mode=${mode.name} saved=${saved != null}")
-            // 前台判定只是「尽量早一点」：部分 ROM / 微信版本不暴露根节点、也不给窗口事件
-            // （v1.4.1 真机实测：进了聊天页但 rootInActiveWindow 为空、事件也没收到，
-            //  以前这里会等到超时直接放弃，所以连校准卡片都不出）。
-            // 现在最多等 2.5 秒；没等到也按「快捷方式已经成功拉起微信」继续走，
-            // 再留一段固定时间等聊天页画稳，然后照样出卡片 / 点击。
-            val seen = awaitWechatForeground(2500L)
-            logForeground("afterLaunch seen=$seen")
-            delay(if (seen) (if (saved == null) 1300L else 1100L) else 1700L)
+            val delayMs = WxCallSettings.delayMs(this)
+            Log.d(TAG, "run start mode=${mode.name} saved=${saved != null} delayMs=$delayMs")
+            // 启动信号（v1.4.1 提速）：优先看「本应用切到后台」（MainActivity onPause 上报，说明
+            // 微信已被拉起），其次看微信窗口是否在前台；最多等 1.8 秒找信号。
+            // 部分 ROM / 微信版本不暴露根节点也不给事件 → 找不到信号时按发起时刻兜底计时。
+            // 找到信号后再只等设置里的档位（默认 1 秒，原来是固定 2.5 秒 + 1.7 秒）。
+            val launchAt = WxCall.launchAt().takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
+            var baseAt = 0L
+            val deadline = SystemClock.elapsedRealtime() + 1800L
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val paused = WxCall.hostPausedAtMs
+                if (paused > 0L) {
+                    baseAt = paused
+                    break
+                }
+                if (isWechatForeground()) {
+                    baseAt = SystemClock.elapsedRealtime()
+                    break
+                }
+                delay(40L)
+            }
+            logForeground("startSignal baseAt=$baseAt delayMs=$delayMs launchAge=${SystemClock.elapsedRealtime() - launchAt}")
+            val remain = if (baseAt > 0L) {
+                baseAt + delayMs - SystemClock.elapsedRealtime()
+            } else {
+                launchAt + delayMs - SystemClock.elapsedRealtime()
+            }
+            if (remain > 0L) delay(remain)
             if (saved == null) calibrateAndDial(mode) else dialWithSavedPoints(mode, saved)
         } catch (e: CancellationException) {
             overlay.close()
@@ -142,6 +162,7 @@ class SageAccessibilityService : AccessibilityService() {
             toast("快速通话失败：${e.message ?: "未知错误"}", long = true)
         } finally {
             overlay.close()
+            WxCall.clearLaunch()
         }
     }
 
@@ -261,15 +282,6 @@ class SageAccessibilityService : AccessibilityService() {
         }
         // 不等待回调：回调只写日志；固定给手势留执行时间
         delay(120L)
-    }
-
-    private suspend fun awaitWechatForeground(timeoutMs: Long): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (isWechatForeground()) return true
-            delay(120L)
-        }
-        return false
     }
 
     /** 诊断日志：只记录当前前台是谁，不再因为判定失败而中止流程（真机上微信节点树常为空） */

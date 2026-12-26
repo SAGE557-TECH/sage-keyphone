@@ -221,6 +221,12 @@ class MainActivity : ComponentActivity() {
      */
     /** v1.3.4：作为默认桌面监听 pinned 快捷方式变化（微信「添加到桌面」走 requestPinShortcut） */
     private val shortcutCallback = object : android.content.pm.LauncherApps.Callback() {
+        // 真机实测：部分 ROM（微信反复刷新动态快捷方式时）会以 ~170ms 的周期不停回调
+        // onShortcutsChanged，且每次给的都是**同一份完整列表**。回调里若直接同步，
+        // 就变成 getShortcuts → 系统再回调 → 再 getShortcuts 的自激循环：主线程被打断、
+        // 桌面图标退化成文字占位、启动变慢。用内容签名 + 节流挡掉无效回调。
+        private var lastSignature: String? = null
+
         override fun onPackageRemoved(packageName: String, user: android.os.UserHandle) {}
         override fun onPackageAdded(packageName: String, user: android.os.UserHandle) {}
         override fun onPackageChanged(packageName: String, user: android.os.UserHandle) {}
@@ -231,6 +237,24 @@ class MainActivity : ComponentActivity() {
             shortcuts: MutableList<android.content.pm.ShortcutInfo>,
             user: android.os.UserHandle
         ) {
+            val signature = packageName + "|" + shortcuts.joinToString(",") {
+                it.id + ":" + it.isPinned
+            }
+            // 内容完全没变就没有任何状态需要同步；回前台的 onHostResume 另有兜底同步
+            if (signature == lastSignature) return
+            lastSignature = signature
+
+            // v1.4.1：回调常驻（onCreate/onDestroy），后台也能收到微信「添加到桌面」。
+            // 这里不做黑名单解除：shortcuts 是该包的**完整列表**而不是变化差量，无条件 unignore
+            // 会把用户删掉的所有格子一起复活。"新出现的 pin" 由 ShortcutKit.syncPinned 用
+            // seen 集合判定，"用户明确点添加" 由确认页 accept 传 forceKeys 判定。
+            runCatching {
+                val pinned = shortcuts.filter { it.isPinned }
+                android.util.Log.d(
+                    "SageShortcut",
+                    "onShortcutsChanged pkg=$packageName pinned=${pinned.joinToString { it.id.takeLast(6) }}"
+                )
+            }
             viewModel.syncAndReloadDesktop()
         }
     }
@@ -251,6 +275,14 @@ class MainActivity : ComponentActivity() {
         if (com.sage.keyphone.BuildConfig.DEBUG) {
             com.sage.keyphone.util.DebugBridge.navigate = { viewModel.debugNavigate(it) }
             com.sage.keyphone.util.DebugBridge.resetOnboarding = { viewModel.debugResetOnboarding() }
+        }
+        // B2：回调改在 onCreate 注册一次、onDestroy 注销（成对，不再每回前台重复注册）；
+        // 常驻注册才能在应用处于后台时也收到微信的快捷方式变化（重加已删的联系人快捷方式）
+        runCatching {
+            getSystemService(android.content.pm.LauncherApps::class.java)?.registerCallback(
+                shortcutCallback,
+                android.os.Handler(android.os.Looper.getMainLooper())
+            )
         }
         // v1.3.4：动态注册 INSTALL_SHORTCUT 接收（补 Manifest 静态注册在 8+ 收不到隐式广播的缺口）
         val installFilter = android.content.IntentFilter(
@@ -354,22 +386,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        // B2：与 onResume 的 registerCallback 成对注销——registerCallback 每次都会新建一个
-        // Binder callback，不注销则每回前台叠一份：一次 onShortcutsChanged 触发 N 次同步，
-        // 匿名 callback 还强引用 Activity 造成泄漏
-        runCatching {
-            getSystemService(android.content.pm.LauncherApps::class.java)?.unregisterCallback(shortcutCallback)
-        }
+        // v1.4.1：快速通话拉起微信后本页会进入后台——这个信号给无障碍服务当作
+        // 「微信已经被打开」的最快证据（部分 ROM 不让无障碍读微信窗口/收事件）
+        com.sage.keyphone.util.WxCall.noteHostPause()
+        // 快捷键回调不再在 onPause 注销：改在 onCreate / onDestroy 成对注册（B2 的原意是避免
+        // 每次 onResume 叠一份；挪到 onCreate 既不成倍又能在后台收到快捷方式变化）
     }
 
     override fun onResume() {
         super.onResume()
-        runCatching {
-            getSystemService(android.content.pm.LauncherApps::class.java)?.registerCallback(
-                shortcutCallback,
-                android.os.Handler(android.os.Looper.getMainLooper())
-            )
-        }
         // 用户可能刚从系统设置页返回，此时权限状态已变化，需要重新核对
         viewModel.onHostResume()
         // 从最近任务、其它应用回到本应用时，系统栏可能被别的页面改过深浅色，再对齐一次
@@ -377,6 +402,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching {
+            getSystemService(android.content.pm.LauncherApps::class.java)?.unregisterCallback(shortcutCallback)
+        }
         runCatching { unregisterReceiver(dynamicShortcutReceiver) }
         // 语音引擎是系统服务，Activity 没了还留着会一直占着音频焦点
         TTSManager.shutdown()

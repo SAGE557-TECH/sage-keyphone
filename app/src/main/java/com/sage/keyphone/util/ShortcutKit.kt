@@ -40,9 +40,14 @@ object ShortcutKit {
     const val ACTION_INSTALL_SHORTCUT = "com.android.launcher.action.INSTALL_SHORTCUT"
     private const val PREFS = "sage_shortcut_meta"
     private const val KEY_IGNORED = "ignored"
+    /** 上一次同步时系统里已 pinned 的 key；用于把「新出现的 pin」和「一直都在的 pin」区分开 */
+    private const val KEY_SEEN_PINNED = "seen_pinned"
     const val ICON_DIR = "shortcut_icons"
 
     fun keyOf(packageName: String, shortcutId: String): String = "$packageName/$shortcutId"
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /**
      * 系统是否允许本应用（默认桌面）接收「钉快捷方式」请求。
@@ -209,24 +214,43 @@ object ShortcutKit {
         }.isSuccess
     }
 
-    /** 被用户在桌面删掉的 pinned 快捷方式：记住不再自动补回来 */
+    /** 被用户在桌面删掉的快捷方式：记住不再自动补回来 */
     fun ignore(context: Context, key: String) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val old = prefs.getStringSet(KEY_IGNORED, emptySet()) ?: emptySet()
+        val p = prefs(context)
+        val old = p.getStringSet(KEY_IGNORED, emptySet()) ?: emptySet()
         if (key in old) return
-        prefs.edit().putStringSet(KEY_IGNORED, old + key).apply()
+        p.edit().putStringSet(KEY_IGNORED, old + key).apply()
+    }
+
+    /**
+     * v1.4.1 修：用户**再次从微信主动「添加到桌面」**同一个联系人时，清掉当初删除留下的黑名单。
+     *
+     * 之前删除桌面快捷方式会把它记进黑名单（防止 onResume 自动补回）；但重新添加走的是
+     * ConfirmPinShortcutActivity → accept()，系统里 pinned 已在、桌面却因黑名单永远不显示，
+     * 就是真机反馈的「微信联系人添加到桌面又没起效」。显式添加必须覆盖删除记忆。
+     *
+     * 注意：只允许「明确的添加意图」调用（确认页 accept / 系统新出现的 pin），
+     * 不能在 onShortcutsChanged 里对全部 pinned 无条件解除——回调给的是该包的**完整列表**，
+     * 微信更新任意一个动态快捷方式都会把所有删掉的格子一起复活。
+     */
+    fun unignore(context: Context, keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val p = prefs(context)
+        val old = p.getStringSet(KEY_IGNORED, emptySet()) ?: emptySet()
+        val next = old - keys.toSet()
+        if (next.size == old.size) return
+        p.edit().putStringSet(KEY_IGNORED, next).apply()
     }
 
     /** 备份用：当前「不再补回来」的黑名单 */
     fun ignoredKeys(context: Context): List<String> =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getStringSet(KEY_IGNORED, emptySet())?.toList().orEmpty()
+        prefs(context).getStringSet(KEY_IGNORED, emptySet())?.toList().orEmpty()
 
-    /** 导入用：整体替换黑名单 */
+    /** 导入用：整体替换黑名单（导入后 seen 作废，让下一轮同步重新建立基线） */
     fun replaceIgnored(context: Context, keys: Collection<String>) {
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
+        prefs(context).edit()
             .putStringSet(KEY_IGNORED, keys.toSet())
+            .remove(KEY_SEEN_PINNED)
             .apply()
     }
 
@@ -250,6 +274,11 @@ object ShortcutKit {
         val free = slots.indexOfFirst { it == null }
         if (free < 0) return false
 
+        // v1.4.1：广播路径和 pinned 路径必须落到同一个 key 上，否则
+        // ① 重加曾被删掉的联系人时解不开黑名单；② 下一轮 syncPinned 会再补一个重复格。
+        val pinnedKey = pinnedKeyForIntent(context, intentUri)
+        if (pinnedKey != null) unignore(context, listOf(pinnedKey))
+
         val pkg = target.component?.packageName ?: target.`package` ?: ""
         var iconFile = ""
         var bmp = bitmap
@@ -271,21 +300,41 @@ object ShortcutKit {
 
         slots[free] = DesktopSlot(
             kind = DesktopSlot.KIND_SHORTCUT,
-            packageName = pkg,
+            packageName = pinnedKey?.substringBefore('/') ?: pkg,
             label = name,
             intentUri = intentUri,
-            shortcutId = "",
+            shortcutId = pinnedKey?.substringAfter('/').orEmpty(),
             iconFile = iconFile
         )
         DesktopStore.save(context, slots)
         return true
     }
 
+    /** 广播里的目标 Intent URI 若正好是系统里某条 pinned shortcut，返回其 key（best-effort） */
+    private fun pinnedKeyForIntent(context: Context, intentUri: String): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val la = context.getSystemService(LauncherApps::class.java) ?: return null
+        if (!runCatching { la.hasShortcutHostPermission() }.getOrDefault(false)) return null
+        val pinned = runCatching {
+            la.getShortcuts(
+                LauncherApps.ShortcutQuery().setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED),
+                Process.myUserHandle()
+            )
+        }.getOrNull() ?: return null
+        return pinned.firstOrNull { s ->
+            runCatching { s.intent?.toUri(Intent.URI_INTENT_SCHEME) }.getOrNull() == intentUri
+        }?.let { keyOf(it.`package`.orEmpty(), it.id) }
+    }
+
     /**
      * 默认桌面才有资格读 pinned shortcuts（`hasShortcutHostPermission`）。
-     * 每次回到本应用（onHostResume）调一次：新添的补进空位，用户删过的不再补。
+     * 每次回到本应用（onHostResume）/ LauncherApps 回调调一次：新添的补进空位，用户删过的不再补。
+     *
+     * [forceKeys] 只由「明确的添加意图」传入（确认页 accept 成功），强制解除对应黑名单。
+     * 其余情况靠 seen 集合做差量：系统里**新出现**的 pin 视为新添加并自动解除黑名单；
+     * 一直都在的 pin 若被用户删过，继续跳过。这样既不复活删掉的格子，也不挡住重加。
      */
-    fun syncPinned(context: Context) {
+    fun syncPinned(context: Context, forceKeys: Collection<String> = emptyList()) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return
         if (!runCatching { launcherApps.hasShortcutHostPermission() }.getOrDefault(false)) return
@@ -295,11 +344,24 @@ object ShortcutKit {
                 Process.myUserHandle()
             )
         }.getOrNull() ?: return
+
+        val p = prefs(context)
+        val currentKeys = pinned.mapTo(mutableSetOf()) { keyOf(it.`package`.orEmpty(), it.id) }
+        // seen 缺失 = 从旧版本升级上来的第一次同步：只建立基线，不能把现存 pinned 全当
+        // 「新出现」去解除黑名单，否则老用户删掉的格子会在升级后集体复活
+        val hasBaseline = p.contains(KEY_SEEN_PINNED)
+        val seen = p.getStringSet(KEY_SEEN_PINNED, emptySet()) ?: emptySet()
+        val fresh = if (hasBaseline) currentKeys - seen else emptySet()
+        // 新出现的 pin（首次添加 / 换了个 id 重加）+ 用户明确点过「添加」的 key → 解除删除记忆
+        val toUnignore = fresh + forceKeys
+        unignore(context, toUnignore)
+        val ignored = (p.getStringSet(KEY_IGNORED, emptySet()) ?: emptySet()) - toUnignore
+        if (!hasBaseline || currentKeys != seen) {
+            p.edit().putStringSet(KEY_SEEN_PINNED, currentKeys).apply()
+        }
         if (pinned.isEmpty()) return
 
         val slots = DesktopStore.load(context).toMutableList()
-        val ignored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getStringSet(KEY_IGNORED, emptySet()) ?: emptySet()
         val existing = slots.filterNotNull()
             .filter { it.kind == DesktopSlot.KIND_SHORTCUT }
             .mapTo(mutableSetOf()) { keyOf(it.packageName, it.shortcutId) }
